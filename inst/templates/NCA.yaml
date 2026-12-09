@@ -665,14 +665,14 @@ MC:
       label:         "Min span ratio"
       # BILL this is a bit cryptic
       tooltip:       "What is the minimum span ratio required to consider a half-life valid?"
-      type:          "logical"
+      type:          "numeric"
       value:         2
       options:       NULL
       pknca_option:  min.span.ratio
     min_hl_r_squared:
       group:         "Half-Life"
       label:         "Min r² value"
-      tooltip:       "What is the minimum r² value to consider a half-life calculation valid?"
+      tooltip:       "Minimum unadjusted r² accepted for half-life (not adjusted r²); equality passes."
       type:          "numeric"
       value:         0.9
       options:       NULL

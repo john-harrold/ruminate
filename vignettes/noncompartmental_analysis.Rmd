@@ -181,6 +181,38 @@ Properties like AUC and AUMC can also be be calculated using extrapolation from 
 
 There is a lot of nuance associated with these calculations, and it is good to rely on software that focuses on this type of analysis. The `{PKNCA}` package has been developed with this in mind. The ruminate app provides an interface to functionality found in `{PKNCA}` and will generate code you can use to get started with `{PKNCA}`.
 
+## Acceptance limits
+
+The app and downloaded analysis code apply the configured PKNCA acceptance
+limits after calculation:
+
+* Minimum **unadjusted** R² (`r.squared`, not `adj.r.squared`) and minimum span
+  ratio exclude half-life and its PKNCA-declared dependent parameters, including
+  extrapolated AUC, clearance and volume estimates.
+* Maximum percent extrapolation is evaluated separately for observed and
+  predicted AUC to infinity. A failure excludes the matching branch and its
+  dependent parameters, not the other branch.
+* Comparisons are strict: values below either minimum or above the maximum
+  fail; equality passes. Missing diagnostics are marked as acceptance not
+  evaluated, not accepted.
+* Individual tables show `Excluded` for calculated excluded values and `NC`
+  for missing values. Raw results retain numbers, reasons and calculation-only
+  diagnostics for audit. Requested tables and summaries omit gate-only
+  diagnostics. Exclusions can give different summary N for different parameters.
+
+Manual point updates retain independently added result-level reviewer reasons,
+including when the installed PKNCA version requires full recalculation. These
+reasons remain reviewer decisions even if a later calculation passes acceptance.
+
+### Previously saved analyses
+
+Preloads store settings and manual point selections and recalculate results on
+load. For an older retained results object without exclusion provenance, click
+**Run NCA** once before changing manual flags. The app reports this requirement
+instead of silently reusing stale results; existing point selections are retained.
+A fresh run or preload does not retain independent result-level reviewer
+annotations: preserve an audit copy and reapply those annotations afterwards.
+
 # Data format
 
 To run NCA you need your data formatted in a specific way. The names of the columns can be defined by the user. Some columns are required, others are optional, and others are only required depending on how the user wants to specify dosing. See below for a general description of the columns followed by more information about how dosing is inferred: 

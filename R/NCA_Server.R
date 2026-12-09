@@ -5776,7 +5776,11 @@ NCA_process_current_ana = function(state){
 
     # First we check all of the numeric types
     if(opt_type == "numeric"){
-      opt_value_proc = as.numeric(as.character(opt_value))
+      if(is.numeric(opt_value)){
+        opt_value_proc = opt_value
+      } else {
+        opt_value_proc = as.numeric(as.character(opt_value))
+      }
       if(is.na(opt_value_proc)){
         isgood = FALSE
         omsgs = c(omsgs, paste0(opt_label, " (", nca_opt, ") should be numeric (found:", opt_value, ")." ))
@@ -6050,6 +6054,7 @@ nca_builder = function(state){
 
   # Building the PKNCA objects and running the analysi
   code_pknca         = c()
+  code_acceptance    = c()
 
   code_ana_only             = ""
   # runs update when points have been flagged manually
@@ -6077,8 +6082,10 @@ nca_builder = function(state){
   nca_ints_object_name                 = paste0(current_ana[["id"]], "_intervals")
   nca_dose_object_name                 = paste0(current_ana[["id"]], "_dose")
   nca_data_object_name                 = paste0(current_ana[["id"]], "_data")
+  nca_calc_data_object_name            = paste0(current_ana[["id"]], "_data_calc")
   nca_conc_object_name                 = paste0(current_ana[["id"]], "_conc")
   nca_res_object_name                  = paste0(current_ana[["id"]], "_res")
+  nca_calc_object_name                 = paste0(current_ana[["id"]], "_res_calc")
   nca_units_object_name                = paste0(current_ana[["id"]], "_units")
   nca_fg_ind_obs_object_name           = paste0(current_ana[["id"]], "_figure_ind_obs")
   nca_tb_ind_obs_object_name           = paste0(current_ana[["id"]], "_table_ind_obs")
@@ -6161,6 +6168,8 @@ nca_builder = function(state){
         nca_opt_type  = current_ana[["nca_config"]][[nca_opt]] [["type"]]
         if(nca_opt_type %in% c("character", "mixed")){
           nca_opt_value = formods::autocast(nca_opt_value)
+        } else if(is.numeric(nca_opt_value)){
+          nca_opt_value = deparse(nca_opt_value, control="digits17")
         }
         code_ana_options = c(code_ana_options,
           paste0("  ", pknca_option, " = ", nca_opt_value, ",")
@@ -6339,8 +6348,9 @@ nca_builder = function(state){
       paste0(nca_dose_object_name, " = ",
              "PKNCA::PKNCAdose(",
              nca_drec_object_name,", ",
-             col_dose, "~",col_time,"|",
-             paste(plus_cols, collapse="+"), ", ",
+             "stats::as.formula(",
+             deparse(paste0(col_dose, "~", col_time, "|", paste(plus_cols, collapse="+"))),
+             ", env = baseenv()), ",
              'route = "', col_route, '"',
              ")"
         )
@@ -6379,8 +6389,16 @@ nca_builder = function(state){
       "",
       "# NCA concentration object",
       paste0(nca_conc_object_name, " = ", "PKNCA::PKNCAconc("),
-      paste0("  data              = ", nca_ds_object_name, ","),
-      paste0("  formula           = ", col_conc, "~",col_time,"|",paste(plus_cols, collapse="+"),col_analyte_component, ","),
+      # Legacy PKNCA indexes directly with these logical flags. Newer versions
+      # interpret missing manual selections themselves; retain that behavior.
+      '  data              = if(utils::packageVersion("PKNCA") < "0.12.0")',
+      paste0("    transform(", nca_ds_object_name, ", rmnt_hlex = rmnt_hlex %in% TRUE,"),
+      paste0("      rmnt_hlin = rmnt_hlin %in% TRUE) else ", nca_ds_object_name, ","),
+      # Stable formula environments let PKNCA compare successive inputs rather
+      # than treating each temporary execution environment as a settings change.
+      paste0("  formula           = stats::as.formula(",
+             deparse(paste0(col_conc, "~", col_time, "|", paste(plus_cols, collapse="+"), col_analyte_component)),
+             ", env = baseenv()),"),
       paste0('  time.nominal      = "',col_ntime,'", '),
       paste0('  exclude_half.life = "rmnt_hlex",'),
       inchl_col,
@@ -6497,18 +6515,159 @@ nca_builder = function(state){
         )
       )
 
+    # Request acceptance diagnostics for calculations, without adding them to
+    # the user's requested summary/table columns. These are dependencies even
+    # when PKNCA does not request them automatically for AUCinf.
+    code_pknca_data = c(code_pknca_data,
+      "",
+      "# Adding the diagnostics needed for AUC extrapolation acceptance",
+      paste0(nca_calc_data_object_name, " = ", nca_data_object_name),
+      paste0(nca_calc_data_object_name, "$options = PKNCA::PKNCA.options()"),
+      'for (branch in c("obs", "pred")) {',
+      '  parameter = paste0("aucinf.", branch)',
+      '  diagnostics = c(paste0("aucpext.inf.", branch), paste0("aucpext.", branch))',
+      '  diagnostics = intersect(diagnostics, names(PKNCA::get.interval.cols()))',
+      paste0('  intervals = ', nca_calc_data_object_name, '$intervals'),
+      '  dependencies = intersect(PKNCA::get.parameter.deps(parameter), names(intervals))',
+      '  needed = rowSums(intervals[, dependencies, drop = FALSE]) > 0',
+      '  requested = intersect(diagnostics, names(intervals))',
+      '  if (length(requested)) needed = needed & rowSums(intervals[, requested, drop = FALSE]) == 0',
+      '  if (any(needed)) {',
+      '    diagnostic = diagnostics[1]',
+      '    if (is.null(intervals[[diagnostic]])) intervals[[diagnostic]] = FALSE',
+      '    intervals[[diagnostic]] = intervals[[diagnostic]] | needed',
+      paste0('    ', nca_calc_data_object_name, '$intervals = intervals'),
+      '  }',
+      '}')
 
     # Running the NCA
     code_pknca = c(code_pknca,
       "",
       "# Running the NCA",
       paste0(
-        nca_res_object_name, " = ",
+        nca_calc_object_name, " = ",
         "PKNCA::pk.nca(",
-          nca_data_object_name,
+          nca_calc_data_object_name,
         ")"
         )
       )
+
+    # Snapshot reasons by result key, not by their wording: a fit failure is
+    # automatic, while a reviewer can independently add the very same text.
+    # PKNCA::exclude() appends reasons with "; ". Compare with the last snapshot
+    # before recalculation, and carry only independent additions forward.
+    review_function = paste0(current_ana[["id"]], "_review_exclusions")
+    code_review = c(
+      paste0(review_function, " = function(x, previous = NULL, remove = FALSE, current_first = FALSE) {"),
+      '  keys = setdiff(names(x), c("PPORRES", "PPORRESU", "PPSTRES", "PPSTRESU", "exclude"))',
+      '  x = x[, c(keys, "exclude"), drop = FALSE]',
+      '  if (is.null(previous)) return(x)',
+      '  joined = dplyr::left_join(x, previous, by = keys, suffix = c("", ".previous"))',
+      '  x$exclude = vapply(seq_len(nrow(x)), function(i) {',
+      '    current = joined$exclude[i]; prior = joined$exclude.previous[i]',
+      '    if (remove) {',
+      '      if (is.na(current) || current == "" || identical(current, prior)) return(NA_character_)',
+      '      if (!is.na(prior) && prior != "" && startsWith(current, paste0(prior, "; "))) {',
+      '        current = substring(current, nchar(prior) + 3L)',
+      '      }',
+      '      return(paste(unique(strsplit(current, "; ", fixed = TRUE)[[1]]), collapse = "; "))',
+      '    }',
+      '    if (is.na(prior) || prior == "") return(current)',
+      '    if (is.na(current) || current == "") return(prior)',
+      '    if (current_first) {',
+      '      automatic = strsplit(current, "; ", fixed = TRUE)[[1]]',
+      '      review = unique(strsplit(prior, "; ", fixed = TRUE)[[1]])',
+      '      return(paste(c(automatic, setdiff(review, automatic)), collapse = "; "))',
+      '    }',
+      '    reasons = c(prior, current)',
+      '    reasons = reasons[!is.na(reasons) & reasons != ""]',
+      '    if (!length(reasons)) return(NA_character_)',
+      '    paste(unique(unlist(strsplit(reasons, "; ", fixed = TRUE))), collapse = "; ")',
+      '  }, character(1))',
+      '  x',
+      '}')
+
+    # Keep automatic calculation reasons and independent reviews separate.
+    # Rebuild acceptance from a fresh copy after either update implementation.
+    code_acceptance = c(
+      "",
+      "# Applying the NCA acceptance limits",
+      code_review,
+      'if (!exists("reviewed", inherits = FALSE)) reviewed = NULL',
+      paste0('exclusions = list(calculated = ', review_function,
+             '(as.data.frame(', nca_calc_object_name, ')), reviewed = reviewed)'),
+      paste0(nca_res_object_name, " = ", nca_calc_object_name),
+      paste0(nca_res_object_name, '$result$exclude = ', review_function,
+             '(as.data.frame(', nca_res_object_name, '), reviewed, current_first = TRUE)$exclude'),
+      # Use PKNCA's half-life factories. Compare AUC diagnostics numerically:
+      # exclude_nca_max.aucinf.pext() in some supported versions silently loses
+      # predicted exclusions through reason-string matching at precise limits.
+      # Do not round the limit or require newer, unexported PKNCA functions.
+      paste0(current_ana[["id"]], '_check_acceptance = function(FUN, parameters, affected, limit, reason) {'),
+      '  force(FUN); force(parameters); force(affected); force(limit); force(reason)',
+      '  function(x, ...) {',
+      '    reasons = if (is.null(FUN)) rep(NA_character_, nrow(x)) else FUN(x, ...)',
+      '    for (i in seq_along(parameters)) {',
+      '      rows = x$PPTESTCD %in% affected[[i]]',
+      '      if (!any(rows)) next',
+      '      diagnostic = x$PPORRES[x$PPTESTCD %in% parameters[[i]]]',
+      '      if (length(diagnostic) > 1L) {',
+      '        stop(paste("Duplicate NCA acceptance diagnostics:", paste(parameters[[i]], collapse = "/")))',
+      '      }',
+      '      if (length(diagnostic) == 0L || is.na(diagnostic)) {',
+      '        reasons[rows] = paste("Acceptance not evaluated: missing", parameters[[i]][1])',
+      '      } else if ((is.null(FUN) && diagnostic > limit) || (!is.null(FUN) && diagnostic < limit)) {',
+      '        reasons[rows] = reason',
+      '      }',
+      '    }',
+      '    reasons',
+      '  }',
+      '}')
+    rules = list(
+      list(fun="exclude_nca_min.hl.r.squared", option="min_hl_r_squared",
+           parameter='list("r.squared")', affected='list(PKNCA::get.parameter.deps("half.life"))'),
+      list(fun="exclude_nca_span.ratio", option="min_span_ratio",
+           parameter='list("span.ratio")', affected='list(PKNCA::get.parameter.deps("half.life"))'),
+      list(fun=NULL, option="max_aucinf_pext",
+           parameter='list(c("aucpext.obs", "aucpext.inf.obs"), c("aucpext.pred", "aucpext.inf.pred"))',
+           affected='list(PKNCA::get.parameter.deps("aucinf.obs"), PKNCA::get.parameter.deps("aucinf.pred"))'))
+    for(rule in rules){
+      limit_value = as.numeric(current_ana[["nca_config"]][[rule[["option"]]]][["value"]])
+      limit = deparse(limit_value, control="digits17")
+      # Prefer readable text, but only when it round-trips to the exact limit.
+      label = format(limit_value, digits=15, trim=TRUE)
+      if(!identical(as.numeric(label), limit_value)) label = limit
+      reason = switch(rule[["option"]],
+        min_hl_r_squared=paste("r.squared <", label),
+        min_span_ratio=paste("span.ratio <", label),
+        max_aucinf_pext=paste("aucpext >", label))
+      factory = "NULL"
+      if(!is.null(rule[["fun"]])){
+        factory = paste0("PKNCA::", rule[["fun"]], "(", limit, ")")
+      }
+      code_acceptance = c(code_acceptance,
+        paste0(nca_res_object_name, " = PKNCA::exclude(",
+               nca_res_object_name, ", FUN = ", current_ana[["id"]], "_check_acceptance("),
+        paste0("  FUN = ", factory, ","),
+        paste0("  parameters = ", rule[["parameter"]], ", affected = ", rule[["affected"]], ","),
+        paste0("  limit = ", limit, ", reason = ", deparse(reason), "))"),
+        paste0(nca_res_object_name, '$data$options[["',
+               current_ana[["nca_config"]][[rule[["option"]]]][["pknca_option"]],
+               '"]] = ', limit))
+    }
+    # Retain PKNCA's normalized interval table, resetting only gate-only
+    # diagnostic flags. PKNCA requested filtering, summaries and individual
+    # tables must use the user's requests, not the extra calculation requests.
+    code_acceptance = c(code_acceptance,
+      'for (diagnostic in c("aucpext.obs", "aucpext.pred", "aucpext.inf.obs", "aucpext.inf.pred")) {',
+      paste0('  if (diagnostic %in% names(', nca_res_object_name, '$data$intervals)) {'),
+      paste0('    requested = ', nca_data_object_name, '$intervals[[diagnostic]]'),
+      paste0('    ', nca_res_object_name, '$data$intervals[[diagnostic]] = if (is.null(requested)) FALSE else requested'),
+      '  }',
+      '}',
+      paste0('exclusions$accepted = ', review_function, '(as.data.frame(', nca_res_object_name, '))'),
+      paste0('attr(', nca_calc_object_name, ', "ruminate_exclusions") = exclusions'),
+      paste0('attr(', nca_res_object_name, ', "ruminate_exclusions") = NULL'))
 
     # code for figures and tables
     # JMH add other UI options to function calls here:
@@ -6593,22 +6752,75 @@ nca_builder = function(state){
     code_ana_only      = paste(c(code_ana_options,
                                  code_ds_dosing,
                                  code_pknca_data,
-                                 code_pknca),
+                                 'reviewed = NULL',
+                                 code_pknca,
+                                 code_acceptance),
                                  collapse="\n")
 
-
-    # JMH notes:
-    # Chop code_pknca up into pieces
-    # Need to separate out the creation of the dataset to use in update
-    # code_update = c()
-    # NCA_1_res_ud = update(NCA_1_res, data=NCA_1_data)
 
     code_update_ana = paste(c(code_ana_options,
                                code_ds_dosing,
                                code_pknca_data,
-                               paste0( nca_res_object_name, " = update(", nca_res_object_name ,", ", "data = ",nca_data_object_name, ")")
+                               code_review,
+                               paste0('exclusions = attr(', nca_calc_object_name, ', "ruminate_exclusions")'),
+                               paste0('if (!inherits(', nca_calc_object_name, ', "PKNCAresults") || is.null(exclusions)) {'),
+                               paste0('  stop("Run NCA before updating manual flags. This saved analysis needs a fresh run; ',
+                                      'manual point selections are retained. Preserve and reapply independent reviewer exclusions after a fresh run.")'),
+                               '}',
+                               paste0('reviewed = ', review_function, '(',
+                                      review_function, '(as.data.frame(', nca_calc_object_name,
+                                      '), exclusions$calculated, remove = TRUE), exclusions$reviewed)'),
+                               paste0('reviewed = ', review_function, '(',
+                                      review_function, '(as.data.frame(', nca_res_object_name,
+                                      '), exclusions$accepted, remove = TRUE), reviewed)'),
+                               paste0('keys = setdiff(names(exclusions$calculated), "exclude")'),
+                               paste0('if (!identical(as.data.frame(', nca_calc_object_name,
+                                      ')[, keys, drop = FALSE], exclusions$calculated[, keys, drop = FALSE])) {'),
+                               '  stop("NCA result keys changed; rerun NCA before updating manual flags")',
+                               '}',
+                               paste0(nca_calc_object_name, '$result$exclude = exclusions$calculated$exclude'),
+                               # These three options affect only acceptance,
+                               # not pk.nca calculations. Changing them must not
+                               # invalidate unchanged calculation groups and
+                               # discard their unrelated prior exclusions.
+                               'for (option in c("min.hl.r.squared", "min.span.ratio", "max.aucinf.pext")) {',
+                               paste0('  ', nca_calc_data_object_name, '$options[[option]] = ',
+                                      nca_calc_object_name, '$data$options[[option]]'),
+                               '}',
+                               # Older supported PKNCA versions have no update
+                               # method. Do not mask errors from an available one.
+                               'if (is.null(utils::getS3method("update", "PKNCAresults", optional = TRUE))) {',
+                               paste0('  if (!identical(', nca_calc_object_name, '$data, ', nca_calc_data_object_name, ')) {'),
+                               '    message("This PKNCA version requires full recalculation for manual updates")',
+                               code_pknca,
+                               '  }',
+                               '} else {',
+                               paste0(nca_calc_object_name, " = stats::update(", nca_calc_object_name,
+                                      ", data = ", nca_calc_data_object_name, ")"),
+                               '}',
+                               code_acceptance
                               ),
                                  collapse="\n")
+
+    # Keep analysis temporaries private in both the app and downloaded code.
+    # Only the documented analysis objects are copied back to the caller.
+    analysis_objects = c(nca_res_object_name, nca_calc_object_name,
+      nca_col_map_object_name, nca_flag_map_object_name, nca_ds_flags_object_name,
+      nca_ds_object_name, nca_drec_object_name, nca_rm_object_name,
+      nca_ints_object_name, nca_calc_data_object_name, nca_dose_object_name,
+      nca_data_object_name, nca_conc_object_name)
+    if(current_ana[["include_units"]]){
+      analysis_objects = c(analysis_objects, nca_units_object_name)
+    }
+    scope_analysis = function(code){
+      paste(c("invisible(list2env(local({", code,
+        "# Return analysis objects",
+        paste0("mget(", paste(deparse(analysis_objects), collapse="\n"),
+               ", inherits = FALSE)"),
+        "}), envir = environment()))"), collapse="\n")
+    }
+    code_ana_only = scope_analysis(code_ana_only)
+    code_update_ana = scope_analysis(code_update_ana)
 
     code_fg_ind_obs_all = paste(c(
                         code_fg_ind_obs_all), collapse="\n")
@@ -6699,8 +6911,10 @@ nca_builder = function(state){
   current_ana[["objs"]][["ints"               ]][[ "name" ]]   = nca_ints_object_name
   current_ana[["objs"]][["dose"               ]][[ "name" ]]   = nca_dose_object_name
   current_ana[["objs"]][["data"               ]][[ "name" ]]   = nca_data_object_name
+  current_ana[["objs"]][["data_calc"          ]][[ "name" ]]   = nca_calc_data_object_name
   current_ana[["objs"]][["conc"               ]][[ "name" ]]   = nca_conc_object_name
   current_ana[["objs"]][["res"                ]][[ "name" ]]   = nca_res_object_name
+  current_ana[["objs"]][["res_calc"           ]][[ "name" ]]   = nca_calc_object_name
   current_ana[["objs"]][["ds_flags"           ]][[ "name" ]]   = nca_ds_flags_object_name
   current_ana[["objs"]][["col_map"            ]][[ "name" ]]   = nca_col_map_object_name
   current_ana[["objs"]][["flag_map"           ]][[ "name" ]]   = nca_flag_map_object_name
@@ -6776,8 +6990,8 @@ run_nca_components = function(
   # Short name for objects created when running NCA.  These are all of the
   # possible names. Post-processing like figure and table generation is
   # handled below.
-  obs_sns_nca  = c("res", "col_map", "flag_map", "ds_flags",
-                   "ds", "drec", "rm", "ints",
+  obs_sns_nca  = c("res", "res_calc", "col_map", "flag_map", "ds_flags",
+                   "ds", "drec", "rm", "ints", "data_calc",
                    "dose", "data", "conc", "units")
 
   # Sometimes only a subset are generated. For example when units is
@@ -6851,27 +7065,35 @@ run_nca_components = function(
         # Source to run
         cmd = current_ana[["code_components"]][["code_update_ana"]]
 
-        # This is the name and value of the current analysis:
-        current_nca_ana_name  = current_ana[["objs"]][["res"]][["name"]]
-        current_nca_ana_value = current_ana[["objs"]][["res"]][["value"]]
+        # Update the calculation source, not the accepted presentation copy.
+        current_nca_calc_name = current_ana[["objs"]][["res_calc"]][["name"]]
+        current_nca_calc_value = current_ana[["objs"]][["res_calc"]][["value"]]
 
         # NCA environment environment:
         tc_env = list()
         tc_env[[dsview]]     = DS
         tc_env[["rpt"]]      = state[["NCA"]][["docx_rpt"]]
         tc_env[["NCA_nps"]]  = state[["NCA"]][["nca_parameters"]][["summary"]]
-        tc_env[[current_nca_ana_name]] = current_nca_ana_value
+        # Keep a NULL binding for older saved analyses so the generated code
+        # can explicitly request a full run before manual updates.
+        tc_env[current_nca_calc_name] = list(current_nca_calc_value)
+        tc_env[current_ana[["objs"]][["res"]][["name"]]] =
+          list(current_ana[["objs"]][["res"]][["value"]])
 
-        # This will caputre the analysis after it has been updated
-        capture = current_nca_ana_name
+        # Capture input objects too: later full exports and fresh calculations
+        # must describe the same manual selections as the updated results.
+        capture = vapply(obs_sns_nca, function(key){
+          current_ana[["objs"]][[key]][["name"]]
+        }, character(1))
 
         # Running the analysis and trapping any errors
         nca_run_res = formods::FM_tc(cmd, tc_env, capture)
 
         if(nca_run_res[["isgood"]]){
-          # Saving the updated analysis results 
-          current_ana[["objs"]][["res"]][["value"]] =  
-            nca_run_res[["capture"]][[ current_nca_ana_name ]]
+          for(obs_sn in obs_sns_nca){
+            current_ana[["objs"]][[obs_sn]][["value"]] =
+              nca_run_res[["capture"]][[ current_ana[["objs"]][[obs_sn]][["name"]] ]]
+          }
 
           # resetting the freshness flag
           current_ana[["isfresh"]] = TRUE
@@ -6885,6 +7107,7 @@ run_nca_components = function(
 
           FM_le(state, "nca updated run failed")
           current_ana[["isgood"]] = FALSE
+          current_ana[["isfresh"]] = FALSE
           isgood                  = FALSE
         }
       }
@@ -7469,7 +7692,12 @@ mk_table_ind_obs_flags = function(
   # This is the original dataset along with what looks like
   # some extra columns added by PKNCA
   # raw_data = dplyr::as_tibble(as.data.frame(nca_res[["data"]][["conc"]]))
-  raw_data =  as.data.frame(PKNCA::as_PKNCAconc(nca_res))
+  # The concentration accessor is not exported by the minimum PKNCA 0.10.2.
+  raw_data = as.data.frame(if("as_PKNCAconc" %in% getNamespaceExports("PKNCA")){
+    getExportedValue("PKNCA", "as_PKNCAconc")(nca_res)
+  } else {
+    nca_res[["data"]][["conc"]]
+  })
 
 
   all_data = dplyr::tibble(
@@ -7685,7 +7913,11 @@ mk_figure_ind_obs = function(
   msgs = c()
 
   # Extracting the original data set from the PKNCA results
-  ana_ds =  as.data.frame(PKNCA::as_PKNCAconc(nca_res))
+  ana_ds = as.data.frame(if("as_PKNCAconc" %in% getNamespaceExports("PKNCA")){
+    getExportedValue("PKNCA", "as_PKNCAconc")(nca_res)
+  } else {
+    nca_res[["data"]][["conc"]]
+  })
 
   if(conc_units == ""){
     OBS_LAB  = stringr::str_replace(OBS_LAB,  "===CONCUNITS===", "")
@@ -8141,7 +8373,9 @@ NCA_fetch_current_obj = function(state, obj_type){
           # The raw output is just pulled from the raw results:
           obj[["df"]]    = as.data.frame(current_ana[["objs"]][["res"]][["value"]])
           obj[["ft"]]    = flextable::flextable(as.data.frame(current_ana[["objs"]][["res"]][["value"]]))
-          obj[["notes"]] = ""
+          obj[["notes"]] = paste(
+            "Raw calculation output includes dependency and acceptance diagnostics",
+            "even when not requested. Individual tables and summaries use requested parameters.")
         # Table of individual NCA parameters
         } else if( current_ana[["tab_view"]] == "tb_ind_params"){
           # This is the current table page selected in the interface:
@@ -8263,15 +8497,25 @@ mk_table_nca_params = function(
   # This holds a summary of the interval information. Essentially it contains
   # any parameter name where there was a request output (for any interval):
   int_sum   = c()
-  ints_all = names(intervals)[!(names(intervals) %in% c("start", "end"))]
+  ints_all = setdiff(intersect(names(intervals), names(PKNCA::get.interval.cols())),
+                     c("start", "end"))
   for(iname in ints_all){
     if(any(intervals[[iname]])){
       int_sum = c(int_sum, iname)
     }
   }
 
-  # These are just the NCA data the user requested:
-  nca_data = dplyr::filter(raw_nca, .data[["PPTESTCD"]] %in% int_sum)
+  # Match each parameter's requested intervals, not just the union of parameter
+  # names. A diagnostic requested in one interval can be gate-only in another.
+  requests = lapply(int_sum, function(parameter){
+    cols = intersect(c("start", "end", col_id, col_group), names(intervals))
+    requested = intervals[intervals[[parameter]] %in% TRUE, cols, drop=FALSE]
+    requested[["PPTESTCD"]] = parameter
+    requested
+  })
+  requests = dplyr::bind_rows(requests)
+  nca_data = dplyr::semi_join(raw_nca, requests,
+                             by=intersect(names(raw_nca), names(requests)))
 
   # Determining if we have multiple dose data or not:
   if(unique(length(nca_data[["DOSE_NUM"]])) > 1){
@@ -8340,7 +8584,9 @@ mk_table_nca_params = function(
   col_keep = c(col_keep, rpt_name_group, "pnames", "PPORRES")
 
   tdata = nca_data |>
-    dplyr::mutate(PPORRES = ifelse(is.na(.data[["PPORRES"]]), not_calc, .data[["PPORRES"]])) |>
+    dplyr::mutate(PPORRES = ifelse(is.na(.data[["PPORRES"]]), not_calc,
+      ifelse(!is.na(.data[["exclude"]]) & .data[["exclude"]] != "",
+             "Excluded", .data[["PPORRES"]]))) |>
     dplyr::select(dplyr::all_of(col_keep)) |>
     tidyr::pivot_wider(names_from="pnames",
                        values_from="PPORRES") |>
