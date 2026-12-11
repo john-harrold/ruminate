@@ -1558,6 +1558,19 @@ mk_subjects <- function(object, nsub = 10, covs=NULL){
       tmp_cmt = rx_details[["elements"]][["states"]][1]
       ev <-rxode2::et(amt=0, cmt=force(tmp_cmt), id=c(1:nsub))
 
+      # When a model has more than one endpoint rxode2 (>= 5.1.8) requires
+      # each observation record to be assigned to an endpoint. Without an
+      # explicit observation rxSolve() adds one that is not assigned to an
+      # endpoint and the solve fails. To prevent that we add an observation
+      # for the first endpoint when the model has endpoints defined. The
+      # endpoint is identified by its condition (the name rxode2 matches
+      # against cmt) which is not always the name of the output variable.
+      if(!is.null(object$predDf) && nrow(object$predDf) > 0){
+        tmp_endpoint = as.character(object$predDf$cond[1])
+        ev = ev |>
+          rxode2::et(id=c(1:nsub), time=0, evid=0, cmt=force(tmp_endpoint))
+      }
+
      #ev <-rxode2::et(amt=0, cmt=1, id=c(1:nsub)) |>
      #     add.sampling(c(0,1))
       sim  <- rxode2::rxSolve(object, ev, nSub=nsub, iCov = iCov)
@@ -2656,6 +2669,19 @@ mk_subjects <- function(object, nsub = 10, covs=NULL){
       # JMH figure out a better way to do this using low level functions
       tmp_cmt = rx_details[["elements"]][["states"]][1]
       ev <-rxode2::et(amt=0, cmt=force(tmp_cmt), id=c(1:nsub))
+
+      # When a model has more than one endpoint rxode2 (>= 5.1.8) requires
+      # each observation record to be assigned to an endpoint. Without an
+      # explicit observation rxSolve() adds one that is not assigned to an
+      # endpoint and the solve fails. To prevent that we add an observation
+      # for the first endpoint when the model has endpoints defined. The
+      # endpoint is identified by its condition (the name rxode2 matches
+      # against cmt) which is not always the name of the output variable.
+      if(!is.null(object$predDf) && nrow(object$predDf) > 0){
+        tmp_endpoint = as.character(object$predDf$cond[1])
+        ev = ev |>
+          rxode2::et(id=c(1:nsub), time=0, evid=0, cmt=force(tmp_endpoint))
+      }
 
      #ev <-rxode2::et(amt=0, cmt=1, id=c(1:nsub)) |>
      #     add.sampling(c(0,1))
