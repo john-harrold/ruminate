@@ -1,5 +1,22 @@
 # ruminate 0.4.0 (development version)
 
+- NCA: Apply half-life r-squared, span ratio and AUC extrapolation acceptance
+  limits in the app and generated code. Individual parameter tables mark
+  excluded values as "Excluded"; raw results retain values and reasons.
+  Gate-only extrapolation diagnostics are not added to requested tables or
+  summaries. AUC limits use branch-specific numeric comparisons to avoid
+  precision-dependent exclusions in PKNCA's reason-string matching. Missing
+  values remain "NC", and reason text preserves configured limit precision.
+  Raw calculation views/exports intentionally retain dependency and acceptance
+  diagnostics for audit, including parameters not requested for summary.
+  The reasons for excluded values are listed in the notes of the individual
+  parameter tables (app and reports). Reported results are always rebuilt
+  from the calculated results, so reasons do not accumulate across manual
+  updates. Reviewer exclusions of individual results can be stored with the
+  analysis (`manual_res_flags`) and are saved and reapplied with it.
+  Keep generated acceptance temporaries local and treat minimum span ratio as
+  numeric. Manual updates of results retained from older versions run the
+  full calculation automatically.
 - Implemented manual point flagging to allow: censoring, exclusion of points 
   from half-life calculation, or specyfing points to use in 
   half-life calcualtion.
