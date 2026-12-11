@@ -191,6 +191,11 @@ test_that("individual tables distinguish exclusions from uncalculated values", {
     body = tabs[["one_body"]]
     expect_equal(nrow(body), 3L)
     expect_equal(as.character(body[["half.life:[0,inf]"]]), c("Excluded", "NC", "Excluded"))
+    # The reasons for exclusion are available as a note for the table
+    expect_equal(tabs[["notes"]], list(
+      Excluded="excluded from summary statistics (prior review)"))
+    expect_true(all(vapply(tabs[["tables"]], function(tab){
+      "Excluded" %in% tab[["notes"]]}, logical(1))))
     expect_equal(body[["cmax:[0,inf]"]][body[["ID"]] == 2], "NC")
     expect_false(body[["cmax:[0,inf]"]][body[["ID"]] == 3] %in% c("NC", "Excluded"))
     rpt = nca_append_report_tbls(
@@ -217,6 +222,14 @@ test_that("downloaded analysis code executes the same acceptance rules", {
   expect_equal(nca_limits_rows(res), nca_limits_rows(nca_limits_reference(state)))
   tabs = env[[ana[["objs"]][["tb_ind_params"]][["name"]]]]
   expect_true("Excluded" %in% as.matrix(tabs[["one_body"]]))
+  # Each unique reason is listed once in the note
+  expect_equal(tabs[["notes"]][["Excluded"]],
+    "excluded from summary statistics (aucpext > 20; r.squared < 0.9; span.ratio < 2)")
+  # Tables without exclusions have no note
+  relaxed = nca_limits_run(nca_limits_options(nca_limits_state()))
+  tabs = mk_table_nca_params(nca_limits_result(relaxed), nps=NCA_fetch_np_meta()[["summary"]])
+  expect_length(tabs[["notes"]], 0)
+  expect_false("Excluded" %in% unlist(lapply(tabs[["tables"]], function(tab) tab[["notes"]])))
 })
 
 test_that("manual updates and reset never accumulate acceptance reasons", {
@@ -253,23 +266,25 @@ test_that("manual updates and reset never accumulate acceptance reasons", {
   expect_true(all(is.na(as.data.frame(nca_limits_result(state))[["exclude"]])))
 })
 
-test_that("pre-acceptance results preserve unrelated exclusions on update", {
+test_that("reviewer exclusions are kept separately and survive updates", {
   old_options = PKNCA::PKNCA.options()
   on.exit(nca_limits_restore(old_options))
-  state = nca_limits_run(nca_limits_state())
+  state = nca_limits_state()
   ana = NCA_fetch_current_ana(state)
-  base = ana[["objs"]][["res_calc"]][["value"]]
-  expect_s3_class(base, "PKNCAresults")
-  raw = as.data.frame(base)
-  base = PKNCA::exclude(base, reason="independent review",
-    mask=raw[["ID"]] == 3 & raw[["PPTESTCD"]] == "cmax")
-  ana[["objs"]][["res_calc"]][["value"]] = base
-  state = NCA_set_current_ana(state, ana)
+  # Reviewer exclusions are stored with the analysis, not inferred from the
+  # reasons found in previous results.
+  ana[["manual_res_flags"]] = data.frame(
+    ID=3, PPTESTCD="cmax", reason="independent review; second opinion")
+  state = nca_limits_run(NCA_set_current_ana(state, ana))
+  expect_match(NCA_fetch_current_ana(state)[["code_components"]][["code_ana_only"]],
+               "# Applying reviewer exclusions", fixed=TRUE)
+  # The calculation object never holds acceptance or reviewer reasons
+  expect_true(all(is.na(as.data.frame(nca_limits_result(state, "res_calc"))[["exclude"]])))
   for(i in 1:2){
     state = nca_limits_run(state, "nca_update")
     raw = as.data.frame(nca_limits_result(state))
     expect_equal(raw[["exclude"]][raw[["ID"]] == 3 & raw[["PPTESTCD"]] == "cmax"],
-                 "independent review")
+                 "independent review; second opinion")
     expect_false(any(grepl("r.squared.*r.squared", raw[["exclude"]])))
     expect_false(any(grepl("span.ratio.*span.ratio", raw[["exclude"]])))
     expect_false(any(grepl("aucpext.*aucpext", raw[["exclude"]])))
@@ -277,18 +292,37 @@ test_that("pre-acceptance results preserve unrelated exclusions on update", {
   state = nca_limits_run(nca_limits_options(state), "nca_update")
   raw = as.data.frame(nca_limits_result(state))
   expect_equal(sum(!is.na(raw[["exclude"]])), 1L)
-  expect_equal(raw[["exclude"]][raw[["ID"]] == 3 & raw[["PPTESTCD"]] == "cmax"],
-               "independent review")
   ana = NCA_fetch_current_ana(state)
   ds = ana[["objs"]][["ds"]][["value"]]
   ana[["manual_ds_flags"]] = data.frame(
     key=ds[["rmnt_key"]][ds[["ID"]] == 1 & ds[["TIME"]] == 24],
     flag="hlex", note="update another subject")
-  state = NCA_set_current_ana(state, ana)
-  state = nca_limits_run(state, "nca_update")
+  state = nca_limits_run(NCA_set_current_ana(state, ana), "nca_update")
   raw = as.data.frame(nca_limits_result(state))
   expect_equal(raw[["exclude"]][raw[["ID"]] == 3 & raw[["PPTESTCD"]] == "cmax"],
-               "independent review")
+               "independent review; second opinion")
+  # A missing identifying value applies the reason to every matching result
+  ana = NCA_fetch_current_ana(state)
+  ana[["manual_res_flags"]] = data.frame(
+    ID=NA, PPTESTCD="cmax", reason="all cmax")
+  state = nca_limits_run(NCA_set_current_ana(state, ana), "nca_update")
+  raw = as.data.frame(nca_limits_result(state))
+  expect_equal(raw[["exclude"]][raw[["PPTESTCD"]] == "cmax"], rep("all cmax", 3))
+  # Removing the reviewer exclusions removes the reasons and the code
+  ana = NCA_fetch_current_ana(state)
+  ana[["manual_res_flags"]] = data.frame()
+  state = nca_limits_run(NCA_set_current_ana(state, ana), "nca_update")
+  expect_true(all(is.na(as.data.frame(nca_limits_result(state))[["exclude"]])))
+  expect_no_match(NCA_fetch_current_ana(state)[["code_components"]][["code_ana_only"]],
+                  "reviewer exclusions", fixed=TRUE)
+  # Columns that are not in the results are reported, not ignored
+  ana = NCA_fetch_current_ana(state)
+  ana[["manual_res_flags"]] = data.frame(NOT_A_COLUMN=1, reason="bad")
+  state = suppressWarnings(run_nca_components(NCA_set_current_ana(state, ana),
+                                               "nca", verbose=FALSE))
+  ana = NCA_fetch_current_ana(state)
+  expect_false(ana[["isgood"]])
+  expect_true(any(grepl("Reviewer exclusions need a reason column", ana[["msgs"]], fixed=TRUE)))
 })
 
 test_that("gate-only diagnostics do not become requested output parameters", {
@@ -418,10 +452,14 @@ test_that("acceptance comparisons are strict and use exact configured limits", {
   }
 })
 
-test_that("fit failures do not block later updates or erase independent reviews", {
+test_that("fit failures do not block later updates or erase reviewer exclusions", {
   old_options = PKNCA::PKNCA.options()
   on.exit(nca_limits_restore(old_options))
-  state = nca_limits_run(nca_limits_options(nca_limits_state()))
+  state = nca_limits_options(nca_limits_state())
+  ana = NCA_fetch_current_ana(state)
+  ana[["manual_res_flags"]] = data.frame(
+    ID=2, PPTESTCD=c("half.life", "aucinf.pred"), reason="independent reviewer")
+  state = nca_limits_run(NCA_set_current_ana(state, ana))
   ana = NCA_fetch_current_ana(state)
   ds = ana[["objs"]][["ds"]][["value"]]
   flags = data.frame(
@@ -432,36 +470,26 @@ test_that("fit failures do not block later updates or erase independent reviews"
   raw = as.data.frame(nca_limits_result(state, "res_calc"))
   expect_match(raw[["exclude"]][raw[["ID"]] == 2 & raw[["PPTESTCD"]] == "half.life"],
                "Too few points", fixed=TRUE)
+  out = as.data.frame(nca_limits_result(state))
+  expect_match(out[["exclude"]][out[["ID"]] == 2 & out[["PPTESTCD"]] == "half.life"],
+               "independent reviewer", fixed=TRUE)
   table = mk_table_nca_params(nca_limits_result(state), nps=NCA_fetch_np_meta()[["summary"]])
   expect_equal(table[["one_body"]][["half.life:[0,inf]"]][table[["one_body"]][["ID"]] == 2], "NC")
-  # Independent reasons may be added to either the calculation or public copy.
-  ana = NCA_fetch_current_ana(state)
-  for(object in c("res_calc", "res")){
-    result = ana[["objs"]][[object]][["value"]]
-    raw = as.data.frame(result)
-    for(i in seq_len(if(object == "res_calc") 2L else 1L)){
-      result = PKNCA::exclude(result, reason="independent reviewer",
-        mask=raw[["ID"]] == 2 & raw[["PPTESTCD"]] %in% c("half.life", "aucinf.pred"))
-    }
-    ana[["objs"]][[object]][["value"]] = result
-  }
   flags = rbind(flags, data.frame(
     key=ds[["rmnt_key"]][ds[["ID"]] == 1 & ds[["TIME"]] == 24],
     flag="hlex", note="another subject"))
+  ana = NCA_fetch_current_ana(state)
   ana[["manual_ds_flags"]] = flags
   state = nca_limits_run(NCA_set_current_ana(state, ana), "nca_update")
   for(i in 1:2){
+    # Repeated updates give the same results as a full run
     state = nca_limits_run(state, "nca_update")
     fresh = nca_limits_run(state)
-    reference = nca_limits_result(fresh, "res_calc")
-    raw = as.data.frame(reference)
-    reference = PKNCA::exclude(reference, reason="independent reviewer",
-      mask=raw[["ID"]] == 2 & raw[["PPTESTCD"]] %in% c("half.life", "aucinf.pred"))
-    reference = nca_limits_apply(fresh, reference)
-    expect_equal(nca_limits_rows(nca_limits_result(state)), nca_limits_rows(reference))
+    expect_equal(nca_limits_rows(nca_limits_result(state)),
+                 nca_limits_rows(nca_limits_result(fresh)))
   }
-  # Repair the failed fit. Its old automatic reason must disappear, but the
-  # review reason still applies to that profile/interval/parameter.
+  # Repair the failed fit. Its automatic reason must disappear, but the
+  # reviewer reason still applies to that profile/interval/parameter.
   ana = NCA_fetch_current_ana(state)
   ana[["manual_ds_flags"]] = flags[flags[["note"]] == "another subject", ]
   state = nca_limits_run(NCA_set_current_ana(state, ana), "nca_update")
@@ -475,9 +503,9 @@ test_that("generated workflows leave caller sentinel objects unchanged", {
   on.exit(nca_limits_restore(old_options))
   state = nca_limits_run(nca_limits_state())
   ana = NCA_fetch_current_ana(state)
-  sentinel_names = c("reviewed", "exclusions", "parameter", "diagnostic",
+  sentinel_names = c("ridx", "parameter", "diagnostic",
     "intervals", "branch", "diagnostics", "dependencies", "needed", "requested",
-    "keys", "option")
+    "option")
   sentinels = setNames(lapply(sentinel_names, function(name) list(keep=name)),
                        sentinel_names)
   env = list2env(sentinels, parent=globalenv())
@@ -502,7 +530,7 @@ test_that("span acceptance is a numeric fractional setting", {
   expect_equal(nca_limits_rows(res), nca_limits_rows(nca_limits_reference(state)))
 })
 
-test_that("older saved results require a fresh run before manual updates", {
+test_that("results without a previous calculation are fully recalculated on update", {
   old_options = PKNCA::PKNCA.options()
   on.exit(nca_limits_restore(old_options))
   state = nca_limits_run(nca_limits_state())
@@ -511,28 +539,21 @@ test_that("older saved results require a fresh run before manual updates", {
   ana[["manual_ds_flags"]] = data.frame(
     key=ds[["rmnt_key"]][ds[["ID"]] == 1 & ds[["TIME"]] == 24],
     flag="hlex", note="retained saved selection")
-  ana[["objs"]][["res_calc"]] = NULL
-  state = suppressWarnings(run_nca_components(NCA_set_current_ana(state, ana),
-                                               "nca_update", verbose=FALSE))
-  ana = NCA_fetch_current_ana(state)
-  expect_false(ana[["isgood"]])
-  expect_false(ana[["isfresh"]])
-  expect_true(any(grepl("Run NCA before updating manual flags", ana[["msgs"]], fixed=TRUE)))
-  state = nca_limits_run(state)
-  state = nca_limits_run(state, "nca_update")
-  expect_true(NCA_fetch_current_ana(state)[["isfresh"]])
-  conc = nca_limits_conc(nca_limits_result(state))
-  expect_equal(sum(conc[["rmnt_hlex"]] %in% TRUE), 1L)
-  # Saved analyses from the first implementation have res_calc but no reason
-  # provenance. Do not guess which annotations were automatic.
-  ana = NCA_fetch_current_ana(state)
-  attr(ana[["objs"]][["res_calc"]][["value"]], "ruminate_exclusions") = NULL
-  state = suppressWarnings(run_nca_components(NCA_set_current_ana(state, ana),
-                                               "nca_update", verbose=FALSE))
-  ana = NCA_fetch_current_ana(state)
-  expect_false(ana[["isgood"]])
-  expect_false(ana[["isfresh"]])
-  expect_true(any(grepl("Run NCA before updating manual flags", ana[["msgs"]], fixed=TRUE)))
+  # Results retained from before acceptance limits were applied have no
+  # calculation object. The update runs the full calculation instead of
+  # failing, and the manual selections are applied.
+  for(legacy in list(NULL, "not a PKNCA result")){
+    ana[["objs"]][["res_calc"]][["value"]] = legacy
+    if(is.null(legacy)) ana[["objs"]][["res_calc"]] = NULL
+    state = nca_limits_run(NCA_set_current_ana(state, ana), "nca_update")
+    ana = NCA_fetch_current_ana(state)
+    expect_true(ana[["isfresh"]])
+    expect_s3_class(nca_limits_result(state, "res_calc"), "PKNCAresults")
+    conc = nca_limits_conc(nca_limits_result(state))
+    expect_equal(sum(conc[["rmnt_hlex"]] %in% TRUE), 1L)
+    expect_equal(nca_limits_rows(nca_limits_result(state)),
+                 nca_limits_rows(nca_limits_result(nca_limits_run(state))))
+  }
 })
 
 test_that("missing diagnostics remain unevaluated without losing prior reasons", {
@@ -707,15 +728,14 @@ test_that("saved app preloads recalculate with manual selections and numeric lim
   ana[["manual_ds_flags"]] = flags
   ana[["nca_config"]][["min_span_ratio"]][["value"]] = 2.125
   ana[[ana[["nca_config"]][["min_span_ratio"]][["ui_id"]]]] = 2.125
+  # Reviewer exclusions are saved with the analysis like point selections
+  res_flags = data.frame(ID=3, PPTESTCD="aucinf.obs", reason="independent reviewer")
+  ana[["manual_res_flags"]] = res_flags
   state = nca_limits_run(NCA_set_current_ana(state, ana))
   fresh = as.data.frame(nca_limits_result(state))
-  # The preload format stores point selections/settings, not reviewer result
-  # annotations. Test this limitation rather than implying it preserves them.
-  ana = NCA_fetch_current_ana(state)
-  ana[["objs"]][["res"]][["value"]] = PKNCA::exclude(nca_limits_result(state),
-    reason="independent reviewer", mask=fresh[["PPTESTCD"]] == "cmax")
-  loaded$session = formods::FM_set_mod_state(
-    loaded$session, "NCA", NCA_set_current_ana(state, ana))
+  expect_match(fresh[["exclude"]][fresh[["ID"]] == 3 & fresh[["PPTESTCD"]] == "aucinf.obs"],
+               "independent reviewer", fixed=TRUE)
+  loaded$session = formods::FM_set_mod_state(loaded$session, "NCA", state)
   asm = loaded$all_sess_res$ASM$state
   archive = file.path(work, "saved.zip")
   saved = suppressWarnings(formods::ASM_save_state(
@@ -728,18 +748,18 @@ test_that("saved app preloads recalculate with manual selections and numeric lim
   expect_true(ana[["isgood"]])
   expect_equal(ana[["manual_ds_flags"]], flags)
   expect_identical(ana[["nca_config"]][["min_span_ratio"]][["value"]], 2.125)
-  expect_false(is.null(attr(nca_limits_result(state, "res_calc"), "ruminate_exclusions")))
+  expect_equal(ana[["manual_res_flags"]], res_flags, ignore_attr=TRUE)
   expect_equal(as.data.frame(nca_limits_result(state)), fresh)
   state = nca_limits_run(state, "nca_update")
   expect_equal(as.data.frame(nca_limits_result(state)), fresh)
-  # An old retained results object requires a full Run NCA, not a silently
-  # successful manual update. Its selections remain available for that run.
+  # An old retained results object is fully recalculated by a manual update
+  # and its selections are applied.
   ana = NCA_fetch_current_ana(state)
   ana[["objs"]][["res_calc"]] = NULL
   state = NCA_set_current_ana(state, ana)
-  state = suppressWarnings(run_nca_components(state, components="nca_update", verbose=FALSE))
-  expect_false(NCA_fetch_current_ana(state)[["isgood"]])
+  state = nca_limits_run(state, "nca_update")
   expect_equal(NCA_fetch_current_ana(state)[["manual_ds_flags"]], flags)
+  expect_equal(as.data.frame(nca_limits_result(state)), fresh)
   state = nca_limits_run(state)
   expect_equal(NCA_fetch_current_ana(state)[["manual_ds_flags"]], flags)
   expect_equal(as.data.frame(nca_limits_result(state)), fresh)

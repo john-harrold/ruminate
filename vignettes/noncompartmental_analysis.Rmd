@@ -200,18 +200,15 @@ limits after calculation:
   diagnostics for audit. Requested tables and summaries omit gate-only
   diagnostics. Exclusions can give different summary N for different parameters.
 
-Manual point updates retain independently added result-level reviewer reasons,
-including when the installed PKNCA version requires full recalculation. These
-reasons remain reviewer decisions even if a later calculation passes acceptance.
+The reasons values were excluded are listed in the notes below the individual
+parameter tables in the app and in generated reports.
 
-### Previously saved analyses
-
-Preloads store settings and manual point selections and recalculate results on
-load. For an older retained results object without exclusion provenance, click
-**Run NCA** once before changing manual flags. The app reports this requirement
-instead of silently reusing stale results; existing point selections are retained.
-A fresh run or preload does not retain independent result-level reviewer
-annotations: preserve an audit copy and reapply those annotations afterwards.
+The reported results are always rebuilt from the calculated results: first the
+acceptance limits are applied, then any reviewer exclusions stored with the
+analysis. Reasons therefore do not accumulate when manual point flags are
+updated or the limits are changed. If results were retained from an older
+version of ruminate, a manual point update runs the full calculation
+automatically.
 
 # Data format
 

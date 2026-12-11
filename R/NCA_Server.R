@@ -739,12 +739,20 @@ NCA_Server <- function(id,
       if(current_ana[["isgood"]]){
         tobj = NCA_fetch_current_obj(state, "table")
         if(tobj[["isgood"]]){
-          if(current_ana[["tab_view"]] == "tb_ind_obs"  & !is.null(tobj[["notes"]])){
+          if(current_ana[["tab_view"]] %in% c("tb_ind_obs", "tb_ind_params")  & !is.null(tobj[["notes"]])){
             flag_map = state[["MC"]][["formatting"]][["flags"]]
             note_strs = c()
             for(fmname in names(flag_map)){
               if(flag_map[[fmname]][["sn"]] %in% tobj[["notes"]]){
                 note_strs = c(note_strs, paste0(flag_map[[fmname]][["sn"]], ": ", flag_map[[fmname]][["notes"]]))
+              }
+            }
+            # Notes specific to the current table (e.g. the reasons values
+            # were excluded):
+            tab_notes = current_ana[["objs"]][[ current_ana[["tab_view"]] ]][["value"]][["notes"]]
+            for(tnname in names(tab_notes)){
+              if(tnname %in% tobj[["notes"]]){
+                note_strs = c(note_strs, paste0(tnname, ": ", tab_notes[[tnname]]))
               }
             }
             if(!is.null(note_strs)){
@@ -4868,6 +4876,12 @@ NCA_append_report_old = function(state, rpt, rpttype, gen_code_only=FALSE){
                         if(tb_note %in% names(note_map)){
                           tb_note_full = note_map[[tb_note]]
                         }
+                        # Notes specific to this table (e.g. the reasons
+                        # values were excluded):
+                        tb_note_map = tmp_ana[["objs"]][[tid]][["value"]][["notes"]]
+                        if(tb_note %in% names(tb_note_map)){
+                          tb_note_full = tb_note_map[[tb_note]]
+                        }
                         # If we didn't find the full note we flag that
                         # here. This probably shouldn't happen but it's not
                         # important enough to stop everything.
@@ -4884,7 +4898,7 @@ NCA_append_report_old = function(state, rpt, rpttype, gen_code_only=FALSE){
                       # notes then we create the actual notes.
                       if(!is.null(tb_notes_full)){
                         notes_str = c(
-                          paste0('          notes           =  "', paste0(tb_notes_full, collapse=", "),'",'),
+                          paste0('          notes           =  ', deparse(paste0(tb_notes_full, collapse=", ")),','),
                           paste0('          notes_format    = "',state[["MC"]][["reporting"]][["text_format"]],'",')
                         )
                       }
@@ -5189,6 +5203,7 @@ NCA_new_ana    = function(state){
          curr_tb_sum_params      = "",               #
          include_units           = "",
          manual_ds_flags         = data.frame(),     # Holds the manual flags for the dataset
+         manual_res_flags        = data.frame(),     # Holds reviewer exclusions of individual NCA results
          intervals               = NULL,             # holds intervals added to the analysis
          interval_range          = c("0", "Inf"),    # Current interval in the interface.
          nca_parameters          = "",
@@ -6086,6 +6101,7 @@ nca_builder = function(state){
   nca_conc_object_name                 = paste0(current_ana[["id"]], "_conc")
   nca_res_object_name                  = paste0(current_ana[["id"]], "_res")
   nca_calc_object_name                 = paste0(current_ana[["id"]], "_res_calc")
+  nca_res_flags_object_name            = paste0(current_ana[["id"]], "_res_flags")
   nca_units_object_name                = paste0(current_ana[["id"]], "_units")
   nca_fg_ind_obs_object_name           = paste0(current_ana[["id"]], "_figure_ind_obs")
   nca_tb_ind_obs_object_name           = paste0(current_ana[["id"]], "_table_ind_obs")
@@ -6552,53 +6568,16 @@ nca_builder = function(state){
         )
       )
 
-    # Snapshot reasons by result key, not by their wording: a fit failure is
-    # automatic, while a reviewer can independently add the very same text.
-    # PKNCA::exclude() appends reasons with "; ". Compare with the last snapshot
-    # before recalculation, and carry only independent additions forward.
-    review_function = paste0(current_ana[["id"]], "_review_exclusions")
-    code_review = c(
-      paste0(review_function, " = function(x, previous = NULL, remove = FALSE, current_first = FALSE) {"),
-      '  keys = setdiff(names(x), c("PPORRES", "PPORRESU", "PPSTRES", "PPSTRESU", "exclude"))',
-      '  x = x[, c(keys, "exclude"), drop = FALSE]',
-      '  if (is.null(previous)) return(x)',
-      '  joined = dplyr::left_join(x, previous, by = keys, suffix = c("", ".previous"))',
-      '  x$exclude = vapply(seq_len(nrow(x)), function(i) {',
-      '    current = joined$exclude[i]; prior = joined$exclude.previous[i]',
-      '    if (remove) {',
-      '      if (is.na(current) || current == "" || identical(current, prior)) return(NA_character_)',
-      '      if (!is.na(prior) && prior != "" && startsWith(current, paste0(prior, "; "))) {',
-      '        current = substring(current, nchar(prior) + 3L)',
-      '      }',
-      '      return(paste(unique(strsplit(current, "; ", fixed = TRUE)[[1]]), collapse = "; "))',
-      '    }',
-      '    if (is.na(prior) || prior == "") return(current)',
-      '    if (is.na(current) || current == "") return(prior)',
-      '    if (current_first) {',
-      '      automatic = strsplit(current, "; ", fixed = TRUE)[[1]]',
-      '      review = unique(strsplit(prior, "; ", fixed = TRUE)[[1]])',
-      '      return(paste(c(automatic, setdiff(review, automatic)), collapse = "; "))',
-      '    }',
-      '    reasons = c(prior, current)',
-      '    reasons = reasons[!is.na(reasons) & reasons != ""]',
-      '    if (!length(reasons)) return(NA_character_)',
-      '    paste(unique(unlist(strsplit(reasons, "; ", fixed = TRUE))), collapse = "; ")',
-      '  }, character(1))',
-      '  x',
-      '}')
-
-    # Keep automatic calculation reasons and independent reviews separate.
-    # Rebuild acceptance from a fresh copy after either update implementation.
+    # The calculation object only ever holds the reasons PKNCA assigns while
+    # calculating (e.g. too few points for half-life). The reported results
+    # are always rebuilt from a fresh copy of it: first the acceptance limits
+    # are applied then any reviewer exclusions. Because each source of
+    # exclusion reasons is kept separately nothing has to be inferred from
+    # the text of the reasons, and reasons cannot accumulate across updates.
     code_acceptance = c(
       "",
       "# Applying the NCA acceptance limits",
-      code_review,
-      'if (!exists("reviewed", inherits = FALSE)) reviewed = NULL',
-      paste0('exclusions = list(calculated = ', review_function,
-             '(as.data.frame(', nca_calc_object_name, ')), reviewed = reviewed)'),
       paste0(nca_res_object_name, " = ", nca_calc_object_name),
-      paste0(nca_res_object_name, '$result$exclude = ', review_function,
-             '(as.data.frame(', nca_res_object_name, '), reviewed, current_first = TRUE)$exclude'),
       # Use PKNCA's half-life factories. Compare AUC diagnostics numerically:
       # exclude_nca_max.aucinf.pext() in some supported versions silently loses
       # predicted exclusions through reason-string matching at precise limits.
@@ -6664,10 +6643,47 @@ nca_builder = function(state){
       paste0('    requested = ', nca_data_object_name, '$intervals[[diagnostic]]'),
       paste0('    ', nca_res_object_name, '$data$intervals[[diagnostic]] = if (is.null(requested)) FALSE else requested'),
       '  }',
-      '}',
-      paste0('exclusions$accepted = ', review_function, '(as.data.frame(', nca_res_object_name, '))'),
-      paste0('attr(', nca_calc_object_name, ', "ruminate_exclusions") = exclusions'),
-      paste0('attr(', nca_res_object_name, ', "ruminate_exclusions") = NULL'))
+      '}')
+
+    # Reviewer exclusions of individual results are stored with the analysis
+    # in manual_res_flags. This is a data frame with a "reason" column and
+    # one or more columns of the PKNCA results (e.g. the subject column,
+    # start, end, PPTESTCD) identifying the result(s) the reason applies to.
+    # A missing value in an identifying column matches every result. Code is
+    # only generated when reviewer exclusions have been defined.
+    res_flags = current_ana[["manual_res_flags"]]
+    if(is.data.frame(res_flags) && nrow(res_flags) > 0){
+      res_flags_cols = c()
+      for(res_flags_col in names(res_flags)){
+        res_flags_value = res_flags[[res_flags_col]]
+        if(is.factor(res_flags_value)){
+          res_flags_value = as.character(res_flags_value)
+        }
+        res_flags_cols = c(res_flags_cols,
+          paste0("  ", deparse(res_flags_col), " = ",
+                 paste(deparse(res_flags_value, control="digits17"), collapse=" ")))
+      }
+      code_acceptance = c(code_acceptance,
+        "",
+        "# Applying reviewer exclusions. Each row identifies the result(s) to",
+        "# exclude and the reason. To remove an exclusion just delete the row.",
+        paste0(nca_res_flags_object_name, " = data.frame("),
+        paste0(res_flags_cols, ","),
+        "  check.names = FALSE)",
+        paste0('if (!("reason" %in% names(', nca_res_flags_object_name, ')) ||'),
+        paste0('    !all(setdiff(names(', nca_res_flags_object_name, '), "reason") %in% names(as.data.frame(', nca_res_object_name, ')))) {'),
+        '  stop("Reviewer exclusions need a reason column and can only use columns found in the NCA results.", call. = FALSE)',
+        '}',
+        paste0('for (ridx in seq_len(nrow(', nca_res_flags_object_name, '))) {'),
+        paste0('  ', nca_res_object_name, ' = PKNCA::exclude('),
+        paste0('    ', nca_res_object_name, ','),
+        paste0('    reason = ', nca_res_flags_object_name, '[["reason"]][ridx],'),
+        paste0('    mask   = Reduce(`&`, lapply(setdiff(names(', nca_res_flags_object_name, '), "reason"), function(key) {'),
+        paste0('      value = ', nca_res_flags_object_name, '[[key]][ridx]'),
+        paste0('      is.na(value) | as.character(as.data.frame(', nca_res_object_name, ')[[key]]) == as.character(value)'),
+        paste0('    }), rep(TRUE, nrow(as.data.frame(', nca_res_object_name, ')))))'),
+        '}')
+    }
 
     # code for figures and tables
     # JMH add other UI options to function calls here:
@@ -6752,7 +6768,6 @@ nca_builder = function(state){
     code_ana_only      = paste(c(code_ana_options,
                                  code_ds_dosing,
                                  code_pknca_data,
-                                 'reviewed = NULL',
                                  code_pknca,
                                  code_acceptance),
                                  collapse="\n")
@@ -6761,24 +6776,17 @@ nca_builder = function(state){
     code_update_ana = paste(c(code_ana_options,
                                code_ds_dosing,
                                code_pknca_data,
-                               code_review,
-                               paste0('exclusions = attr(', nca_calc_object_name, ', "ruminate_exclusions")'),
-                               paste0('if (!inherits(', nca_calc_object_name, ', "PKNCAresults") || is.null(exclusions)) {'),
-                               paste0('  stop("Run NCA before updating manual flags. This saved analysis needs a fresh run; ',
-                                      'manual point selections are retained. Preserve and reapply independent reviewer exclusions after a fresh run.")'),
-                               '}',
-                               paste0('reviewed = ', review_function, '(',
-                                      review_function, '(as.data.frame(', nca_calc_object_name,
-                                      '), exclusions$calculated, remove = TRUE), exclusions$reviewed)'),
-                               paste0('reviewed = ', review_function, '(',
-                                      review_function, '(as.data.frame(', nca_res_object_name,
-                                      '), exclusions$accepted, remove = TRUE), reviewed)'),
-                               paste0('keys = setdiff(names(exclusions$calculated), "exclude")'),
-                               paste0('if (!identical(as.data.frame(', nca_calc_object_name,
-                                      ')[, keys, drop = FALSE], exclusions$calculated[, keys, drop = FALSE])) {'),
-                               '  stop("NCA result keys changed; rerun NCA before updating manual flags")',
-                               '}',
-                               paste0(nca_calc_object_name, '$result$exclude = exclusions$calculated$exclude'),
+                               "",
+                               "# Updating the calculations for changes in manual flags",
+                               # When there is no previous calculation to
+                               # update (e.g. results retained from an older
+                               # version of ruminate) the full calculation is
+                               # run instead. The manual flags are part of the
+                               # data so nothing is lost by doing this.
+                               paste0('if (!exists("', nca_calc_object_name, '") || !inherits(', nca_calc_object_name, ', "PKNCAresults")) {'),
+                               '  message("No previous NCA calculation found, running the full calculation")',
+                               code_pknca,
+                               '} else {',
                                # These three options affect only acceptance,
                                # not pk.nca calculations. Changing them must not
                                # invalidate unchanged calculation groups and
@@ -6797,6 +6805,7 @@ nca_builder = function(state){
                                '} else {',
                                paste0(nca_calc_object_name, " = stats::update(", nca_calc_object_name,
                                       ", data = ", nca_calc_data_object_name, ")"),
+                               '}',
                                '}',
                                code_acceptance
                               ),
@@ -7074,8 +7083,12 @@ run_nca_components = function(
         tc_env[[dsview]]     = DS
         tc_env[["rpt"]]      = state[["NCA"]][["docx_rpt"]]
         tc_env[["NCA_nps"]]  = state[["NCA"]][["nca_parameters"]][["summary"]]
-        # Keep a NULL binding for older saved analyses so the generated code
-        # can explicitly request a full run before manual updates.
+        # Keep a NULL binding when there is no previous calculation (e.g.
+        # results from an older version of ruminate). The generated code will
+        # then run the full calculation instead of updating.
+        if(!inherits(current_nca_calc_value, "PKNCAresults")){
+          FM_le(state, "no previous nca calculation found, running the full calculation")
+        }
         tc_env[current_nca_calc_name] = list(current_nca_calc_value)
         tc_env[current_ana[["objs"]][["res"]][["name"]]] =
           list(current_ana[["objs"]][["res"]][["value"]])
@@ -8448,6 +8461,7 @@ obj}
 #'   \item{one_body:}    Dataframe of the entire table (data only).
 #'   \item{one_header:}  Dataframe of the entire header (row and body, no data).
 #'   \item{tables:}      Named list of tables. Each list element is of the output
+#'   \item{notes:}       Named list of notes specific to this table (e.g. the reasons values were excluded). The names are the text found in the table and the values are the notes.
 #'   \item{msgs:}        Vector of text messages describing any errors that were found.
 #'   format from \code{\link[onbrand]{build_span}}.
 #'}
@@ -8583,10 +8597,29 @@ mk_table_nca_params = function(
   }
   col_keep = c(col_keep, rpt_name_group, "pnames", "PPORRES")
 
+  # Values that were calculated but excluded (acceptance limits or reviewer
+  # exclusions) are shown as excluded and the reasons are collected to be
+  # shown in the table notes. Values that could not be calculated remain
+  # not calculated.
+  excluded    = "Excluded"
+  is_excluded = !is.na(nca_data[["PPORRES"]]) &
+                !is.na(nca_data[["exclude"]]) & nca_data[["exclude"]] != ""
+  notes       = list()
+  if(any(is_excluded)){
+    # PKNCA separates multiple reasons for a result with "; "
+    reasons = nca_data[["exclude"]][is_excluded] |>
+      stringr::str_split(stringr::fixed("; "))   |>
+      unlist()                                   |>
+      unique()                                   |>
+      sort()
+    notes[[excluded]] = paste0("excluded from summary statistics (",
+                               paste(reasons, collapse="; "), ")")
+    notes_detect = unique(c(notes_detect, excluded))
+  }
+
   tdata = nca_data |>
-    dplyr::mutate(PPORRES = ifelse(is.na(.data[["PPORRES"]]), not_calc,
-      ifelse(!is.na(.data[["exclude"]]) & .data[["exclude"]] != "",
-             "Excluded", .data[["PPORRES"]]))) |>
+    dplyr::mutate(PPORRES = ifelse(is_excluded, excluded,
+      ifelse(is.na(.data[["PPORRES"]]), not_calc, .data[["PPORRES"]]))) |>
     dplyr::select(dplyr::all_of(col_keep)) |>
     tidyr::pivot_wider(names_from="pnames",
                        values_from="PPORRES") |>
@@ -8717,6 +8750,7 @@ mk_table_nca_params = function(
     one_header = stres[["one_header"]],
     one_body   = stres[["one_body"]],
     tables     = stres[["tables"]],
+    notes      = notes,
     msgs       = stres[["msgs"]]
   )
 
@@ -9140,7 +9174,7 @@ NCA_preload  = function(session, src_list, yaml_res, mod_ID=NULL, react_state = 
     ana_opt_names   = as.vector(unlist(state[["NCA"]][["ui_ana_map"]]))
     # The manual flags data frame is tracked internally and not
     # an explicit UI element so we have to add it here... manually :)
-    ana_opt_names = unique(c(ana_opt_names, "manual_ds_flags"))
+    ana_opt_names = unique(c(ana_opt_names, "manual_ds_flags", "manual_res_flags"))
     #ana_opt_ui_ids  =            names(state[["NCA"]][["ui_ana_map"]])
 
 
@@ -9219,6 +9253,14 @@ NCA_preload  = function(session, src_list, yaml_res, mod_ID=NULL, react_state = 
         current_ele[["manual_ds_flags"]] =
           as.data.frame(
             elements[[ele_idx]][["element"]][["ana_options"]][["manual_ds_flags"]] )
+      }
+
+      # Doing the same for reviewer exclusions of NCA results
+      if("manual_res_flags" %in% names(elements[[ele_idx]][["element"]][["ana_options"]])){
+        current_ele[["manual_res_flags"]] =
+          as.data.frame(
+            elements[[ele_idx]][["element"]][["ana_options"]][["manual_res_flags"]],
+            check.names = FALSE)
       }
 
       #-------------------------------------------------------
@@ -9409,7 +9451,7 @@ NCA_mk_preload     = function(state){
 
         # The manual flags data frame is tracked internally and not
         # an explicit UI element so we have to add it here... manually :)
-        ana_opts = unique(c(ana_opts, "manual_ds_flags"))
+        ana_opts = unique(c(ana_opts, "manual_ds_flags", "manual_res_flags"))
 
         # This will get rid of any ana_opts that are not present in the element
         ana_opts_missing = ana_opts[!(ana_opts %in% names(tmp_source_ele))]
@@ -9926,6 +9968,12 @@ nca_append_report_tbls  = function(
   for(fname in names(flag_map)){
     all_notes[[ flag_map[[fname]][["sn"]] ]] =
       paste0( flag_map[[fname]][["sn"]], " = ", flag_map[[fname]][["notes"]])
+  }
+
+  # Adding any notes specific to these tables (e.g. the reasons values were
+  # excluded)
+  for(nname in names(stres[["notes"]])){
+    all_notes[[nname]] = paste0(nname, " = ", stres[["notes"]][[nname]])
   }
 
   # Removes illegal characters from the tab_id

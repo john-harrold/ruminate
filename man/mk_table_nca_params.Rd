@@ -69,6 +69,7 @@ list containing the following elements
 \item{one_body:}    Dataframe of the entire table (data only).
 \item{one_header:}  Dataframe of the entire header (row and body, no data).
 \item{tables:}      Named list of tables. Each list element is of the output
+\item{notes:}       Named list of notes specific to this table (e.g. the reasons values were excluded). The names are the text found in the table and the values are the notes.
 \item{msgs:}        Vector of text messages describing any errors that were found.
 format from \code{\link[onbrand]{build_span}}.
 }

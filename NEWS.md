@@ -9,11 +9,14 @@
   values remain "NC", and reason text preserves configured limit precision.
   Raw calculation views/exports intentionally retain dependency and acceptance
   diagnostics for audit, including parameters not requested for summary.
-  Manual updates retain independent review reasons across recalculations
-  without retaining stale automatic fit failures or duplicating reasons.
+  The reasons for excluded values are listed in the notes of the individual
+  parameter tables (app and reports). Reported results are always rebuilt
+  from the calculated results, so reasons do not accumulate across manual
+  updates. Reviewer exclusions of individual results can be stored with the
+  analysis (`manual_res_flags`) and are saved and reapplied with it.
   Keep generated acceptance temporaries local and treat minimum span ratio as
-  numeric. Older retained results require one fresh run before manual updates;
-  saved point selections are retained (see the NCA vignette).
+  numeric. Manual updates of results retained from older versions run the
+  full calculation automatically.
 - Implemented manual point flagging to allow: censoring, exclusion of points 
   from half-life calculation, or specyfing points to use in 
   half-life calcualtion.
