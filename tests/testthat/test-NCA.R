@@ -445,3 +445,89 @@ test_that("Testing NA values in NCA analysis", {
 
   setwd(old_dir)
 })
+
+# ------------------------------------------------------------------
+# Duration column validation: an NA in the selected duration column
+# should fail validation before PKNCA runs and name the column.
+# ------------------------------------------------------------------
+test_that("NCA reports the column name when the duration column has NA values", {
+  times = c(0, 0.5, 1, 2, 4, 8, 12, 24)
+  ds = data.frame(
+    ID       = rep(1:2, each = length(times)),
+    TIME     = rep(times, 2),
+    NTIME    = rep(times, 2),
+    DV       = rep(c(0, 5, 9, 12, 10, 5, 2.5, 0.6), 2),
+    DOSE     = 100,
+    ROUTE    = "oral",
+    DOSE_NUM = 1,
+    DUR      = 0
+  )
+
+  mod_yaml = system.file(package = "ruminate", "templates", "NCA.yaml")
+  MC = formods::FM_read_yaml(mod_yaml)[["MC"]]
+  state = list(
+    MOD_TYPE      = "NCA",
+    ID            = "NCA",
+    MOD_yaml_file = mod_yaml,
+    shiny_token   = "nca_dur_na_test",
+    yaml          = formods::FM_read_yaml(
+      system.file(package = "formods", "templates", "formods.yaml")),
+    MC            = MC,
+    NCA           = list(
+      ana_cntr       = 0,
+      DSV            = list(ds = list(synthetic = list(DS = ds, code = ""))),
+      nca_config     = list(default = MC[["nca_config"]]),
+      nca_parameters = NCA_fetch_np_meta(),
+      mod_deps       = list(package_code = "")
+    )
+  )
+  state[["yaml"]][["FM"]][["logging"]][["console"]] = FALSE
+
+  state = NCA_new_ana(state)
+  ana   = NCA_fetch_current_ana(state)
+  mapping = list(
+    col_id      = "ID",
+    col_time    = "TIME",
+    col_ntime   = "NTIME",
+    col_conc    = "DV",
+    col_dose    = "DOSE",
+    col_route   = "ROUTE",
+    col_cycle   = "DOSE_NUM",
+    col_dur     = "DUR",
+    col_analyte = "N/A",
+    col_group   = "",
+    col_evid    = ""
+  )
+  for (key in names(mapping)) {
+    ana[[key]] = mapping[[key]]
+  }
+  ana[["dose_from"]]       = "cols"
+  ana[["include_units"]]   = FALSE
+  ana[["manual_ds_flags"]] = data.frame()
+  ana[["intervals"]]       = data.frame(
+    start     = 0,
+    stop      = Inf,
+    np_actual = "cmax,auclast",
+    np_text   = "cmax,auclast",
+    delete    = FALSE
+  )
+  state = NCA_set_current_ana(state, ana)
+
+  # Baseline without NA values in DUR succeeds
+  state_ok = suppressMessages(suppressWarnings(
+    run_nca_components(state, components = "nca", verbose = FALSE)))
+  expect_true(NCA_fetch_current_ana(state_ok)[["isgood"]])
+
+  # Introducing an NA in DUR fails pre-run validation and names the column
+  state[["NCA"]][["DSV"]][["ds"]][["synthetic"]][["DS"]][["DUR"]][3] = NA
+
+  proc_ana = suppressMessages(suppressWarnings(NCA_process_current_ana(state)))
+  expect_false(proc_ana[["isgood"]])
+  expect_true(any(grepl("Column: DUR should not have NA values\\.", proc_ana[["msgs"]])))
+
+  state_na = suppressMessages(suppressWarnings(
+    run_nca_components(state, components = "nca", verbose = FALSE)))
+  res_ana = NCA_fetch_current_ana(state_na)
+  expect_false(res_ana[["isgood"]])
+  expect_true(any(grepl("Column: DUR should not have NA values\\.", res_ana[["msgs"]])))
+})
