@@ -5917,7 +5917,7 @@ NCA_process_current_ana = function(state){
     if(is.numeric(col_vals)){
       # I'm assuming that the duration column shouldn't have any NA values.
       if(col_name %in% c("col_dur")){
-        if(any(is.na(current_ana[[col_name]]))){
+        if(any(is.na(col_vals))){
           isgood = FALSE
           amsgs = c(amsgs, paste0("Column: ", current_ana[[col_name]], " should not have NA values."))
         }
