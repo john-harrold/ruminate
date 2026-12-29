@@ -575,10 +575,13 @@ test_that("updates use native incremental or legacy full calculation", {
   on.exit(nca_limits_restore(old_options))
   incremental = !is.null(utils::getS3method("update", "PKNCAresults", optional=TRUE))
   state = nca_limits_run(nca_limits_state())
-  original = PKNCA::pk.nca
+  # Newer versions of PKNCA calculate updates with pk_nca_run() (internal), which
+  # is also used by pk.nca()
+  run_name = if(exists("pk_nca_run", asNamespace("PKNCA"), inherits=FALSE)) "pk_nca_run" else "pk.nca"
+  original = get(run_name, asNamespace("PKNCA"))
   subjects = integer()
   testthat::local_mocked_bindings(
-    pk.nca=function(data, ...){
+    !!run_name := function(data, ...){
       subjects <<- c(subjects, length(unique(nca_limits_conc(data)[["ID"]])))
       original(data, ...)
     }, .package="PKNCA")
