@@ -5495,7 +5495,7 @@ res}
 #'   \item{rmnt_flag} Flag short name
 #'   \item{rmnt_note} Any notes specified to describe the reason the record was flagged
 #'   \item{rmnt_desc} Flag description used in plot legends
-#'   \item{rmnt_cens} Column used to indicate censoring (NA for not censored or a string indicating the record is censored)
+#'   \item{rmnt_cens} Column used to indicate censoring (NA for not censored or a string indicating the record is censored: the note or "censored" if there is no note)
 #'   \item{rmnt_hlex} Column used to indicate manual selection of points to exclude for half-life calculation (TRUE- exclude, FALSE - do not exclude)
 #'   \item{rmnt_hlin} Column used to indicate manual selection of points for half-life (NA or TRUE)
 #' }
@@ -5550,8 +5550,15 @@ flag_nca_ds  = function(DS       = NULL,
       DS[rec_row, ][["rmnt_note"]] = manual_note
 
       if(manual_flag == "censor"){
+        # PKNCA only excludes a record if there is text in rmnt_cens. Notes are
+        # optional so when there isn't one we need to use something else,
+        # otherwise the record would still be used in the analysis.
+        censor_reason = manual_note
+        if(is.na(censor_reason) || trimws(censor_reason) == ""){
+          censor_reason = "censored"
+        }
         DS[rec_row, ][["rmnt_flag"]] = "censor"
-        DS[rec_row, ][["rmnt_cens"]] = manual_note
+        DS[rec_row, ][["rmnt_cens"]] = censor_reason
         DS[rec_row, ][["rmnt_desc"]] = flag_map[["censor"]][["description"]]
       }
       if(manual_flag == "hlex"){
@@ -5584,15 +5591,16 @@ apply_route_map  = function(route_map  = list(),
                              route_col = NULL,
                              DS        = NULL){
   for(new_route in names(route_map)){
-    evalstr =
-    paste0(
-      "DS = ",
-      "dplyr::mutate(DS, ",route_col,"=",
-      "             ifelse(stringr::str_detect(pattern = paste0(route_map[[new_route]], collapse='|'), ",
-      "                                        string  = ", route_col,"),",
-      "                    new_route,",  route_col,"))"
-    )
-    eval(parse(text=evalstr))
+    # Pattern matching any of the ways the current route can be specified
+    route_pattern = paste0(route_map[[new_route]], collapse="|")
+
+    # The column is referenced by its name as a string so that names that are
+    # not valid R symbols (e.g. "Dose Route") can be used
+    DS = dplyr::mutate(DS,
+      !!route_col := ifelse(stringr::str_detect(string  = .data[[route_col]],
+                                                pattern = !!route_pattern),
+                            !!new_route,
+                            .data[[route_col]]))
   }
 
 
@@ -5915,11 +5923,19 @@ NCA_process_current_ana = function(state){
   for(col_name in num_cols){
     col_vals = ds[["DS"]][[ current_ana[[col_name]] ]]
     if(is.numeric(col_vals)){
-      # I'm assuming that the duration column shouldn't have any NA values.
+      # PKNCA requires a collection duration for every observation
       if(col_name %in% c("col_dur")){
-        if(any(is.na(current_ana[[col_name]]))){
+        # When dosing comes from rows the dosing records are removed before the
+        # durations are used, so those can be missing.
+        if(current_ana[["dose_from"]] == "rows" & current_ana[["col_evid"]] != ""){
+          col_vals = col_vals[ds[["DS"]][[ current_ana[["col_evid"]] ]] %in% 0]
+        }
+        if(any(is.na(col_vals))){
           isgood = FALSE
           amsgs = c(amsgs, paste0("Column: ", current_ana[[col_name]], " should not have NA values."))
+        } else if(any(is.infinite(col_vals) | col_vals < 0)){
+          isgood = FALSE
+          amsgs = c(amsgs, paste0("Column: ", current_ana[[col_name]], " should not have negative or infinite values."))
         }
       }
     } else {
@@ -5998,11 +6014,99 @@ NCA_process_current_ana = function(state){
   }
 
   #---------------------------------------------
+  # Checking the manual half-life selections. This is only done when everything
+  # above is OK because it depends on the columns and intervals being valid.
+  if(isgood){
+    hl_msgs = NCA_check_hl_flags(current_ana, ds[["DS"]])
+    if(length(hl_msgs) > 0){
+      isgood = FALSE
+      amsgs  = c(amsgs, hl_msgs)
+    }
+  }
+
+  #---------------------------------------------
   # Saving the status and messages
   current_ana[["isgood"]] = isgood
   current_ana[["msgs"]]   = c(amsgs, omsgs)
 
 current_ana}
+
+#'@title Checks Manual Half-Life Selections for Conflicts
+#'@description For a given profile and analysis interval points can either be
+#'specified for the half-life calculation (hlin) or excluded from it (hlex) but
+#'not both. Some versions of PKNCA fail when this happens and others silently
+#'ignore the exclusions.
+#'@param current_ana Current analysis
+#'@param DS          Dataset for the current analysis
+#'@return Vector of messages describing any conflicts (\code{NULL} if there are none)
+#'@noRd
+NCA_check_hl_flags = function(current_ana, DS){
+
+  msgs  = c()
+  flags = current_ana[["manual_ds_flags"]]
+
+  # There can only be a conflict if both types of flags are present
+  if(all(c("hlin", "hlex") %in% flags[["flag"]])){
+
+    # Columns that identify a profile. For sparse sampling the subjects are
+    # pooled into a single profile.
+    col_time     = current_ana[["col_time"]]
+    profile_cols = c(current_ana[["col_group"]], current_ana[["col_analyte"]])
+    if(current_ana[["sampling"]] != "sparse"){
+      profile_cols = c(current_ana[["col_id"]], profile_cols)
+    }
+    # Optional columns that were not selected are "" or "N/A"
+    profile_cols = profile_cols[profile_cols %in% names(DS)]
+
+    # Pulling out the flagged records. The keys are based on the row numbers in
+    # the dataset (see flag_nca_ds()). Any flags without a matching record will
+    # have missing times and are dropped when filtering by interval below.
+    flags   = flags[flags[["flag"]] %in% c("hlin", "hlex"), ]
+    flag_ds = dplyr::as_tibble(dplyr::ungroup(DS)) |>
+      dplyr::select(dplyr::all_of(unique(c(profile_cols, col_time))))
+    flag_ds = flag_ds[match(flags[["key"]], paste0("rec_", seq_len(nrow(DS)))), ]
+    flag_ds[["rmnt_flag"]] = flags[["flag"]]
+
+    for(int_idx in seq_len(nrow(current_ana[["intervals"]]))){
+      int_start = as.numeric(current_ana[["intervals"]][["start"]][int_idx])
+      int_stop  = as.numeric(current_ana[["intervals"]][["stop"]][int_idx])
+
+      # Profiles in this interval with both types of flags. PKNCA includes the
+      # points at both the start and end of the interval.
+      conflicts = flag_ds                                                      |>
+        dplyr::filter(.data[[col_time]] >= int_start,
+                      .data[[col_time]] <= int_stop)                           |>
+        dplyr::group_by(dplyr::across(dplyr::all_of(profile_cols)))            |>
+        dplyr::filter(all(c("hlin", "hlex") %in% .data[["rmnt_flag"]]))
+
+      # Without any grouping (sparse sampling) splitting an empty dataset would
+      # still return one profile, so those are skipped.
+      if(nrow(conflicts) == 0){
+        next
+      }
+
+      for(conflict in dplyr::group_split(conflicts)){
+        # Describing the profile, e.g. "ID: 1, CMT: C_ng_ml, "
+        profile_str = ""
+        for(profile_col in profile_cols){
+          profile_str = paste0(profile_str, profile_col, ": ", conflict[[profile_col]][1], ", ")
+        }
+        times = split(conflict[[col_time]], conflict[["rmnt_flag"]])
+        msgs = c(msgs,
+          paste0("  ", profile_str, "interval: [", int_start, ", ", int_stop, "]"),
+          paste0("    specified for half-life (hlin) at ",  col_time, ": ", paste0(sort(times[["hlin"]]), collapse=", ")),
+          paste0("    excluded from half-life (hlex) at ",  col_time, ": ", paste0(sort(times[["hlex"]]), collapse=", ")))
+      }
+    }
+
+    if(length(msgs) > 0){
+      msgs = c("Points cannot be both specified for and excluded from the half-life calculation in the same interval.",
+               "Clear one type of flag for each of the following:",
+               msgs)
+    }
+  }
+
+msgs}
 
 #'@export
 #'@title Builds NCA Code from ui Elements
@@ -6128,6 +6232,14 @@ nca_builder = function(state){
 
     # Dose extraction
     dose_from     = current_ana[["dose_from"]]
+
+    # Columns used as symbols in the generated code (formulas and filters) need
+    # backticks when the name is not a valid R symbol, e.g. "Time (h)". Names
+    # that are valid are returned unchanged.
+    as_symbol = function(cols){
+      vapply(cols, function(col){deparse(as.name(col), backtick=TRUE)},
+             character(1), USE.NAMES=FALSE)
+    }
 
     #--------------------------
     # plus columns
@@ -6365,7 +6477,7 @@ nca_builder = function(state){
              "PKNCA::PKNCAdose(",
              nca_drec_object_name,", ",
              "stats::as.formula(",
-             deparse(paste0(col_dose, "~", col_time, "|", paste(plus_cols, collapse="+"))),
+             deparse(paste0(as_symbol(col_dose), "~", as_symbol(col_time), "|", paste(as_symbol(plus_cols), collapse="+"))),
              ", env = baseenv()), ",
              'route = "', col_route, '"',
              ")"
@@ -6378,7 +6490,7 @@ nca_builder = function(state){
       code_ds_dosing=c(code_ds_dosing,
         "",
         "# Redusing the NCA dataset to just the observations",
-        paste0(nca_ds_object_name, " = dplyr::filter(", nca_ds_object_name, ", ", col_evid, " == 0)")
+        paste0(nca_ds_object_name, " = dplyr::filter(", nca_ds_object_name, ", ", as_symbol(col_evid), " == 0)")
         )
     }
 
@@ -6391,7 +6503,7 @@ nca_builder = function(state){
 
     col_analyte_component = NULL
     if(col_analyte != "N/A"){
-      col_analyte_component =paste0("/",col_analyte)
+      col_analyte_component =paste0("/",as_symbol(col_analyte))
     }
 
     inchl_col = NULL
@@ -6413,7 +6525,7 @@ nca_builder = function(state){
       # Stable formula environments let PKNCA compare successive inputs rather
       # than treating each temporary execution environment as a settings change.
       paste0("  formula           = stats::as.formula(",
-             deparse(paste0(col_conc, "~", col_time, "|", paste(plus_cols, collapse="+"), col_analyte_component)),
+             deparse(paste0(as_symbol(col_conc), "~", as_symbol(col_time), "|", paste(as_symbol(plus_cols), collapse="+"), col_analyte_component)),
              ", env = baseenv()),"),
       paste0('  time.nominal      = "',col_ntime,'", '),
       paste0('  exclude_half.life = "rmnt_hlex",'),
@@ -8012,24 +8124,20 @@ mk_figure_ind_obs = function(
                                            .data[["NONOBS"]],
                                            .data[["CONC"]]))              
   
-  # Wrapping this in an eval because it's just too difficult to get this to work with
-  # .data and stuff to fix the "Undefined global functions or variables"
-  tmp_cmd = "
-  all_data = all_data                                                     |>
-    dplyr::rowwise()                                                      |>
-    dplyr::mutate(
-       rmnt_tmp_match = list(
-          nca_res_ints |>
-            dplyr::filter(TIME>=start, TIME<=end) |>
-            pull(rmnt_int_str)
-       )
-    ) |>
-    mutate(rmnt_int_str = ifelse(length(rmnt_tmp_match) == 0, NA_character_, rmnt_tmp_match[[1]]))|>
-    select(-rmnt_tmp_match)|>
-    dplyr::ungroup()
-   "
-   eval(parse(text=tmp_cmd))
-
+  # Assigning each observation to the first interval (in the order of
+  # nca_res_ints) that contains its time. This loops over the distinct intervals
+  # because looping over the observations is slow for larger datasets. The
+  # intervals are processed in reverse order so that earlier intervals overwrite
+  # later ones. Observations outside of all intervals are left as NA.
+  ints_unique = dplyr::distinct(nca_res_ints,
+                                dplyr::pick(dplyr::all_of(c("start", "end", "rmnt_int_str"))))
+  all_data    = dplyr::as_tibble(all_data)
+  all_data[["rmnt_int_str"]] = NA_character_
+  for(int_row in rev(seq_len(nrow(ints_unique)))){
+    in_interval = which(all_data[["TIME"]] >= ints_unique[["start"]][int_row] &
+                        all_data[["TIME"]] <= ints_unique[["end"]][int_row])
+    all_data[["rmnt_int_str"]][in_interval] = ints_unique[["rmnt_int_str"]][int_row]
+  }
 
   # If we're doing the hl overlay we need to merge in the hl parameters:
   if(hl_overlay){
@@ -8050,13 +8158,9 @@ mk_figure_ind_obs = function(
   # This is a list where we'll store the figures
   figures = list()
 
-  # Constructing the mutate command based on the col_group_all above
-  mucmd = c(
-    "all_data = dplyr::mutate(all_data, GROUP_ALL = paste0(",
-    paste(col_group_all, collapse=",':',"),
-    "))"
-  )
-  eval(parse(text=paste0(mucmd, collapse="")))
+  # Combining all of the grouping columns (col_group_all) into a single one
+  all_data[["GROUP_ALL"]] =
+    do.call(paste, c(unname(as.list(all_data[col_group_all])), sep=":"))
 
   fig_idx=1
   while(length(subs_left) > 0){
@@ -8169,6 +8273,7 @@ mk_figure_ind_obs = function(
 
         # Wrapping this in an eval because it's just too difficult to get this to work with
         # .data and stuff to fix the "Undefined global functions or variables"
+        hl_ds_smooth = NULL
         tmp_cmd = '
         hl_ds_smooth = hl_ds                                      |>
           dplyr::group_by(.data[["GROUP_ALL"]])                   |>
@@ -8241,8 +8346,6 @@ mk_figure_ind_obs = function(
                        size=.4,
                        text = "",
                        color='orange')
-
-        #message("10 true")
          p = p +
           geom_label(data=hl_ds, 
             aes(x=.data[["rmnt_tint_lab"]], 
@@ -8250,7 +8353,6 @@ mk_figure_ind_obs = function(
                 hjust = "left",
                 size = 3,
                 y = Inf, vjust=1) 
-        #message("11 true")
       }
       if(log_scale){
         p = p + ggplot2::scale_y_log10()

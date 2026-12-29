@@ -1,5 +1,19 @@
 # ruminate 0.4.0 (development version)
 
+- NCA: Specifying and excluding half-life points in the same profile and
+  analysis interval now stops the analysis with a message listing the profile,
+  interval and times to fix. Previously this gave a vague error or, with PKNCA
+  0.12.1, the exclusions were ignored (#45).
+- NCA: Figures of individual observations are generated faster for larger
+  datasets (#46).
+- NCA: Missing, negative or infinite collection durations now give an error with
+  the name of the column. Dosing records are ignored when dosing from rows (#48).
+- NCA: Column names that are not valid R names, such as "Time (h)", can now be
+  used (#49).
+- NCA: Points censored without a note ("Exclude" with "No notes" in the app) are
+  now removed from the analysis. Previously they were shown as excluded but were
+  still used in the calculations. Results for analyses with these points will
+  change, including saved analyses when they are opened.
 - NCA: Apply half-life r-squared, span ratio and AUC extrapolation acceptance
   limits in the app and generated code. Individual parameter tables mark
   excluded values as "Excluded"; raw results retain values and reasons.

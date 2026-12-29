@@ -28,7 +28,7 @@ Dataset with the following columns added for flagging data.
 \item{rmnt_flag} Flag short name
 \item{rmnt_note} Any notes specified to describe the reason the record was flagged
 \item{rmnt_desc} Flag description used in plot legends
-\item{rmnt_cens} Column used to indicate censoring (NA for not censored or a string indicating the record is censored)
+\item{rmnt_cens} Column used to indicate censoring (NA for not censored or a string indicating the record is censored: the note or "censored" if there is no note)
 \item{rmnt_hlex} Column used to indicate manual selection of points to exclude for half-life calculation (TRUE- exclude, FALSE - do not exclude)
 \item{rmnt_hlin} Column used to indicate manual selection of points for half-life (NA or TRUE)
 }

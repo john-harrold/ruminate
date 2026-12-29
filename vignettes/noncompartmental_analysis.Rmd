@@ -260,7 +260,7 @@ It is possible to manually flag data for the following purposes:
 
 Note that if you have an interval/analyte combination with points specified to
 be included in the half-life (`hlin`) and also for exclusion (`hlex`) this will
-cause an error.  At the scripting level the function `flag_nca_ds()` is used to
+cause an error listing the points that need to be changed.  At the scripting level the function `flag_nca_ds()` is used to
 apply flags to the dataset. See the examples section of that function
 documentation for an example of how flags are applied. 
 
