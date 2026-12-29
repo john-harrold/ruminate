@@ -98,14 +98,14 @@ ui <- dashboardPage(
 # Main app server
 server <- function(input, output, session) {
 
-#  MB_test_mksession(session, full_session=TRUE)
+#  MB_test_mksession(session)
 
   # Empty reactive object to track and react to
   # changes in the module state outside of the module
   react_FM = reactiveValues()
 
   # Module server
-  MB_Server(id="MB", id_ASM = "ASM", react_state=react_FM)
+  MB_Server(id="MB", react_state=react_FM)
 
   # Current state outside of the module
   output$ui_state  =  renderText({

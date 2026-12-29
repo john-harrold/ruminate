@@ -2,48 +2,15 @@ library(ruminate)
 
 if( Sys.getenv("ruminate_rxfamily_found") == "TRUE"){
 
-  # These are the models in the CRAN release of nlmixr2lib (0.3.2). The
-  # development version (used for the checks on github) has thousands of models
-  # and more are being added. It would take hours to go through all of those.
-  mks_models = c(
-    "PK_1cmt", "PK_1cmt_des", "PK_2cmt", "PK_2cmt_des", "PK_2cmt_no_depot",
-    "PK_2cmt_tdcl_des", "PK_3cmt", "PK_3cmt_des", "PK_2cmt_mAb_Davda_2014",
-    "PK_double_sim_01", "PK_double_sim_10", "PK_double_sim_11",
-    "igg_kim_2006", "phenylalanine_charbonneau_2021",
-    "indirect_0cpt_transitEx",
-    "indirect_1cpt_inhi_kin", "indirect_1cpt_inhi_kin_CLV",
-    "indirect_1cpt_inhi_kin_r0rmaxcrmax",
-    "indirect_1cpt_inhi_kout", "indirect_1cpt_inhi_kout_CLV",
-    "indirect_1cpt_inhi_kout_r0rmaxcrmax",
-    "indirect_1cpt_stim_kin", "indirect_1cpt_stim_kin_CLV",
-    "indirect_1cpt_stim_kin_r0rmaxcrmax",
-    "indirect_1cpt_stim_kout", "indirect_1cpt_stim_kout_CLV",
-    "indirect_1cpt_stim_kout_r0rmaxcrmax",
-    "indirect_circ_1cpt_inhi_kin_kin_t", "indirect_circ_1cpt_inhi_kin_kout_t",
-    "indirect_circ_1cpt_inhi_kout_kin_t", "indirect_circ_1cpt_inhi_kout_kout_t",
-    "indirect_circ_1cpt_stim_kin_kin_t", "indirect_circ_1cpt_stim_kin_kout_t",
-    "indirect_circ_1cpt_stim_kout_kin_t", "indirect_circ_1cpt_stim_kout_kout_t",
-    "indirect_prec_1cpt_inhi_CLV", "indirect_prec_1cpt_inhi_r0rmaxcrmax",
-    "indirect_prec_1cpt_stim_CLV", "indirect_prec_1cpt_stim_r0rmaxcrmax",
-    "CarlssonPetri_2021_liraglutide", "Cirincione_2017_exenatide",
-    "Grimm_2023_gantenerumab", "Grimm_2023_trontinemab",
-    "Kovalenko_2020_dupilumab", "Kyhl_2016_nalmefene",
-    "Soehoel_2022_tralokinumab", "Xie_2019_agomelatine",
-    "Zhu_2017_lebrikizumab",
-    "oncology_sdm_lobo_2002", "oncology_xenograft_simeoni_2004",
-    "tgi_no_sat_Koch", "tgi_no_sat_expo", "tgi_no_sat_linear",
-    "tgi_no_sat_powerLaw", "tgi_sat_Gompertz", "tgi_sat_VonBertalanffy",
-    "tgi_sat_genLogistic", "tgi_sat_genVonBertalanffy", "tgi_sat_logistic")
-
   test_that("mk_subjects() works with the models in nlmixr2lib", {
     library(nlmixr2lib)
     library(rxode2)
     nsub = 3
 
     # Models can be renamed or removed between versions of nlmixr2lib. If most of
-    # them are gone the list above needs to be updated.
-    model_names = intersect(mks_models, nlmixr2lib::modeldb[["name"]])
-    expect_gt(length(model_names), length(mks_models)/2)
+    # them are gone the list in helper-nlmixr2lib.R needs to be updated.
+    model_names = intersect(nlmixr2lib_cran_models, nlmixr2lib::modeldb[["name"]])
+    expect_gt(length(model_names), length(nlmixr2lib_cran_models)/2)
 
     # Builds a model and creates subjects for it
     mk_model_subjects = function(model_name){
@@ -89,6 +56,46 @@ if( Sys.getenv("ruminate_rxfamily_found") == "TRUE"){
 
       expect_true(mks_res[["isgood"]],
         info = paste0(model_name, ": ", paste0(mks_res[["msgs"]], collapse="\n")))
+    }
+  })
+
+  test_that("mk_subjects() reports models without compartments", {
+    # This has an output but nothing to dose into
+    algebraic_model = function(){
+      ini({
+        TV_E0  <- 1
+        ETA.E0 ~ 0.1
+        ADD_SD <- 0.1
+      })
+      model({
+        E0  <- TV_E0*exp(ETA.E0)
+        EFF <- E0*exp(-0.1*t)
+        EFF ~ add(ADD_SD)
+      })
+    }
+    object  = suppressMessages(rxode2::rxode2(algebraic_model))
+    mks_res = suppressMessages(mk_subjects(object=object, nsub=3))
+    expect_false(mks_res[["isgood"]])
+    expect_null(mks_res[["subjects"]])
+    expect_match(mks_res[["msgs"]], "No states/compartments were found in the model", all=FALSE)
+  })
+
+  test_that("mk_subjects() works when every subject has the same parameters", {
+    # Without variability or outputs rxode2 returns the parameters once instead
+    # of once for each subject.
+    no_output_model = function(){
+      ini({ TV_KEL <- 0.1 })
+      model({
+        KEL           <- TV_KEL
+        d/dt(central) <- -KEL*central
+      })
+    }
+    object = suppressMessages(rxode2::rxode2(no_output_model))
+    for(nsub in c(1, 3)){
+      mks_res = suppressMessages(mk_subjects(object=object, nsub=nsub))
+      expect_true(mks_res[["isgood"]])
+      expect_identical(mks_res[["subjects"]][["id"]],     seq_len(nsub))
+      expect_equal(    mks_res[["subjects"]][["TV_KEL"]], rep(0.1, nsub))
     }
   })
 }

@@ -3717,7 +3717,7 @@ CTS_test_mksession = function(session=list(), full=FALSE){
   old_dir = getwd()
   setwd(pldir)
   on.exit(setwd(old_dir))
-  res = FM_app_preload(session=list(), sources="preload.yaml")
+  res = FM_app_preload(session=session, sources="preload.yaml")
   res = res[["all_sess_res"]][["CTS"]]
 
   setwd(old_dir)
@@ -3942,6 +3942,13 @@ CTS_simulate_element    = function(state, element){
     msgs = c("The following covariates have not been defined:",
              paste0("  > ", paste0(missing_covars, collapse = ", ")))
 
+  }
+
+  # This makes sure the model has compartments to simulate:
+  if(!is.null(element[["rx_details"]]) &&
+     length(element[["rx_details"]][["elements"]][["states"]]) == 0){
+    ELE_ISGOOD = FALSE
+    msgs = c(msgs, "No states/compartments were found in the source model. These are needed to run a simulation.")
   }
 
 

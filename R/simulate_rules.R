@@ -1512,6 +1512,14 @@ mk_subjects <- function(object, nsub = 10, covs=NULL){
                paste0("  > ", paste0(missing_covs, collapse=", ")))
     }
 
+    # Subjects are created by simulating the model with a dose into the first
+    # compartment. This can't be done for models that don't have any
+    # compartments (e.g. algebraic models).
+    if(length(rx_details[["elements"]][["states"]]) == 0){
+      isgood = FALSE
+      msgs = c(msgs, "No states/compartments were found in the model. These are needed to create subjects.")
+    }
+
     # If we made it here then we've checked everything successfully
     if(isgood){
       iCov = data.frame(
@@ -1581,10 +1589,13 @@ mk_subjects <- function(object, nsub = 10, covs=NULL){
                    rx_details[["elements"]][["population"]],
                    rx_details[["elements"]][["iiv"]])
 
-      # If only one subject is selected no id column is created. This creates
-      # one to make everything else work below.
-      if(nsub == 1){
-        params[["id"]] = 1
+      # When the parameters are the same for all of the subjects a single row
+      # is returned with no id column. This happens when only one subject is
+      # selected or when the model has no variability and no outputs. This
+      # creates a row for each subject to make everything else work below.
+      if(!("id" %in% names(params))){
+        params = dplyr::slice(params, rep(1, nsub)) |>
+          dplyr::mutate("id" := c(1:nsub))
       }
 
       params   = dplyr::select(params, dplyr::all_of(col_keep)) |>

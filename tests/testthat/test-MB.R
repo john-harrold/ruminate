@@ -24,12 +24,81 @@ if( Sys.getenv("ruminate_rxfamily_found")){
     test_that("Building model catalog", {
       # MB_test_catalog() iterates through models in the nlmixr2lib catalog,
       # builds rxode2 objects from each, and verifies they compile correctly.
-      # as_cran=FALSE tests all models (not just the CRAN-safe subset).
-      state = sess_res$state
+      # as_cran=FALSE tests all models (not just the CRAN-safe subset). The
+      # catalog is limited to the models in the CRAN release of nlmixr2lib (see
+      # helper-nlmixr2lib.R) because the development version has thousands.
+      state   = sess_res$state
+      catalog = suppressMessages(suppressWarnings(MB_fetch_catalog(state)))
+      catalog[["summary"]] =
+        dplyr::filter(catalog[["summary"]], Name %in% nlmixr2lib_cran_models)
+      expect_gt(nrow(catalog[["summary"]]), length(nlmixr2lib_cran_models)/2)
+      testthat::local_mocked_bindings(
+        MB_fetch_catalog = function(state){catalog}, .package="ruminate")
+
       mtres = suppressMessages(suppressWarnings(MB_test_catalog(state, as_cran=FALSE)))
       expect_true(mtres[["isgood"]])
     })
   setwd(current_dir)
+
+  # ------------------------------------------------------------------
+  # Apps like templates/MB_module_components.R can use MB_test_mksession()
+  # to load the example into the session of the running app.
+  # ------------------------------------------------------------------
+  test_that("MB_test_mksession loads the example into the session provided", {
+    session = shiny::MockShinySession$new()
+    mks_res = suppressMessages(suppressWarnings(MB_test_mksession(session=session)))
+    expect_true(mks_res[["isgood"]])
+
+    # The models from the example should be in the session
+    state = FM_fetch_mod_state(session, "MB")
+    expect_true("MB_obj_1_rx" %in% names(MB_fetch_mdl(state)[["mdl"]]))
+  })
+
+  # ------------------------------------------------------------------
+  # Contents of the catalog: user-defined models are listed first followed
+  # by all of the models in nlmixr2lib.
+  # ------------------------------------------------------------------
+  test_that("Model catalog has the user-defined and nlmixr2lib models", {
+    state   = sess_res[["state"]]
+    modeldb = nlmixr2lib::modeldb
+
+    # Pointing the user-defined models at the examples in the package
+    user_files = list(rxode2 = "MB_model_rxode2.R",
+                      NONMEM = "MB_model_NONMEM.ctl")
+    for(sidx in seq_along(state[["MC"]][["sources"]])){
+      src_type = state[["MC"]][["sources"]][[sidx]][["source"]][["type"]]
+      if(src_type %in% names(user_files)){
+        state[["MC"]][["sources"]][[sidx]][["source"]][["file"]] =
+          deparse(system.file(package="ruminate", "templates", user_files[[src_type]]))
+      }
+    }
+
+    catalog     = suppressMessages(suppressWarnings(MB_fetch_catalog(state)))
+    cat_sum     = catalog[["summary"]]
+    lib_sum     = cat_sum[-c(1:2), ]
+    expect_true(catalog[["isgood"]])
+
+    # Models are in order and each one has a unique ID
+    expect_equal(cat_sum[["Type"]][1:2], c("rxode2", "NONMEM"))
+    expect_equal(lib_sum[["Name"]],      modeldb[["name"]])
+    expect_equal(cat_sum[["mod_id"]],    paste0("mod_", seq_len(nrow(modeldb) + 2)))
+
+    # The model comes from the correct file
+    for(ridx in c(1, nrow(modeldb))){
+      model_file = system.file(package="nlmixr2lib", "modeldb", modeldb[["filename"]][ridx])
+      expect_equal(lib_sum[["Model"]][ridx],
+                   paste(readLines(model_file, warn=FALSE), collapse="\n"))
+    }
+
+    # Only ODE models that don't depend on other models can be selected. The
+    # names, IDs and subtext have to be in the same order.
+    lib_select = lib_sum[!modeldb[["algebraic"]] & !modeldb[["linCmt"]] & is.na(modeldb[["depends"]]), ]
+    lib_group  = catalog[["select_group"]][[2]]
+    expect_equal(names(lib_group),                          lib_select[["Name"]])
+    expect_equal(unlist(lib_group, use.names=FALSE),        lib_select[["mod_id"]])
+    expect_equal(catalog[["select_plain"]][-c(1:2)],        lib_group)
+    expect_equal(catalog[["select_subtext"]][-c(1:2)],      lib_select[["Description"]])
+  })
 
   # ------------------------------------------------------------------
   # CRUD (Create, Read, Update, Delete) operations on MB model elements.

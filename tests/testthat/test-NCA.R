@@ -21,6 +21,20 @@ if(formods::is_installed("readxl")){
   library(readxl)
 
   # ------------------------------------------------------------------
+  # Apps like templates/NCA_module_components.R use NCA_test_mksession()
+  # to load the example into the session of the running app.
+  # ------------------------------------------------------------------
+  test_that("NCA_test_mksession loads the example into the session provided", {
+    session = shiny::MockShinySession$new()
+    mks_res = suppressMessages(suppressWarnings(NCA_test_mksession(session=session)))
+    expect_true(mks_res[["isgood"]])
+
+    # The analysis from the example should be in the session
+    state = FM_fetch_mod_state(session, "NCA")
+    expect_equal(NCA_fetch_current_ana(state)[["key"]], "PK Example")
+  })
+
+  # ------------------------------------------------------------------
   # Dose record extraction: tests dose_records_builder() which creates
   # the dosing dataframe needed by PKNCA from either column-based or
   # row-based dose specifications.

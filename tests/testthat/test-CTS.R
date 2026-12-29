@@ -21,6 +21,22 @@ if( Sys.getenv("ruminate_rxfamily_found")){
   })
 
   # ------------------------------------------------------------------
+  # Apps like templates/CTS_module_components.R use CTS_test_mksession()
+  # to load the example into the session of the running app.
+  # ------------------------------------------------------------------
+  test_that("CTS_test_mksession loads the example into the session provided", {
+    session  = shiny::MockShinySession$new()
+    sess_res = suppressMessages(suppressWarnings(
+      CTS_test_mksession(session=session, full=FALSE)))
+    expect_true(sess_res[["isgood"]])
+
+    # The cohort and the model it uses should both be in the session
+    state = FM_fetch_mod_state(session, "CTS")
+    expect_equal(CTS_fetch_current_element(state)[["ui"]][["source_model"]], "MB_obj_1_rx")
+    expect_true("MB_obj_1_rx" %in% names(MB_fetch_mdl(FM_fetch_mod_state(session, "MB"))[["mdl"]]))
+  })
+
+  # ------------------------------------------------------------------
   # CRUD (Create, Read, Update, Delete) operations on CTS elements.
   # This mirrors the workflow in inst/test_apps/CTS_funcs.R:
   #   1. Create an MB session (CTS needs models from MB)
@@ -212,6 +228,41 @@ if( Sys.getenv("ruminate_rxfamily_found")){
     expect_true("isgood"    %in% names(rpt_res))
     expect_true("hasrptele" %in% names(rpt_res))
     expect_true("code"      %in% names(rpt_res))
+  })
+
+  # ------------------------------------------------------------------
+  # Models without compartments (e.g. uploaded algebraic models) can't be
+  # simulated. The user should be told why when they try to.
+  # ------------------------------------------------------------------
+  test_that("CTS_simulate_element reports models without compartments", {
+    sess_res = suppressMessages(suppressWarnings(CTS_test_mksession(full=FALSE)))
+    state    = sess_res[["state"]]
+
+    algebraic_model = function(){
+      ini({
+        TV_E0  <- 1
+        ETA.E0 ~ 0.1
+        ADD_SD <- 0.1
+      })
+      model({
+        E0  <- TV_E0*exp(ETA.E0)
+        EFF <- E0*exp(-0.1*t)
+        EFF ~ add(ADD_SD)
+      })
+    }
+
+    # Replacing the source model with the algebraic model
+    state[["CTS"]][["MDL"]][["mdl"]][["MB_obj_1_rx"]][["rx_obj"]] =
+      suppressMessages(rxode2(algebraic_model))
+    state[["CTS"]][["ui"]][["source_model"]] = "MB_obj_1_rx"
+    current_ele = suppressMessages(suppressWarnings(
+      CTS_change_source_model(state, CTS_fetch_current_element(state))))
+
+    current_ele = suppressMessages(suppressWarnings(
+      CTS_simulate_element(state, current_ele)))
+    expect_false(current_ele[["simres"]][["isgood"]])
+    expect_match(current_ele[["simres"]][["msgs"]],
+                 "No states/compartments were found in the source model", all=FALSE)
   })
 
   # ------------------------------------------------------------------

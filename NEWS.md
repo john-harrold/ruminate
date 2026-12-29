@@ -31,6 +31,18 @@
   Keep generated acceptance temporaries local and treat minimum span ratio as
   numeric. Manual updates of results retained from older versions run the
   full calculation automatically.
+- MB: The list of models loads much faster when nlmixr2lib has thousands of
+  models, as the development version does.
+- CTS: Trying to simulate a model that has no compartments now gives a message
+  that explains the problem, and `mk_subjects()` returns `isgood = FALSE` with
+  that message. Models with no outputs and no variability can now be simulated.
+  Previously both gave a vague error.
+- MB, CTS: The template apps `MB_module_components.R` and
+  `CTS_module_components.R` work again. They stopped with an error when they
+  were opened.
+- NCA, MB, CTS: `NCA_test_mksession()`, `MB_test_mksession()` and
+  `CTS_test_mksession()` now load the example into the session they are given.
+  Before this the NCA template app opened without its example.
 - Implemented manual point flagging to allow: censoring, exclusion of points 
   from half-life calculation, or specyfing points to use in 
   half-life calcualtion.

@@ -2085,7 +2085,7 @@ MB_test_mksession = function(session=list()){
   old_dir = getwd()
   setwd(pldir)
   on.exit(setwd(old_dir))
-  res = FM_app_preload(session=list(), sources="preload.yaml")
+  res = FM_app_preload(session=session, sources="preload.yaml")
   res = res[["all_sess_res"]][["MB"]]
 
   setwd(old_dir)
@@ -2594,56 +2594,54 @@ MB_fetch_catalog   = function(state){
       # Appends all of the nlmixr2lib models
       if(mod_src[["type"]] == "nlmixr2lib"){
         if(found_nlmixr2lib == "TRUE"){
-          for(ridx in 1:nrow(nlmixr2lib::modeldb)){
-            model_row = nlmixr2lib::modeldb[ridx, ]
+          # nlmixr2lib can have thousands of models. These are added to the
+          # catalog together because finding the files and appending the models
+          # one at a time gets slow.
+          lib_models = nlmixr2lib::modeldb |>
+            dplyr::mutate(
+              full_filename = file.path(system.file(package="nlmixr2lib", "modeldb"),
+                                        .data[["filename"]]),
+              file_found    = file.exists(.data[["full_filename"]]))
 
-            full_filename  = system.file(package="nlmixr2lib", "modeldb", model_row[["filename"]])
+          # Any models with missing files are skipped
+          lib_missing = dplyr::filter(lib_models, !.data[["file_found"]])
+          lib_models  = dplyr::filter(lib_models,  .data[["file_found"]])
+          if(nrow(lib_missing) > 0){
+            msgs = c(msgs, paste0("nlmixr2lib file not found: ", lib_missing[["full_filename"]]))
+          }
 
-            if(file.exists(full_filename)){
-              mod_id          = paste0("mod_", mod_idx)
-              mod_name        = model_row[["name"]]
-              mod_description = model_row[["description"]]
-              if(is.na(mod_description)){
-                mod_description = ""
-              }
-
-              # This sets ana_sol to no for sysems that have ODEs and don't
+          if(nrow(lib_models) > 0){
+            lib_summary = data.frame(
+              # This sets ana_sol to no for systems that have ODEs and don't
               # have linCmt() calls.
-              if(!model_row[["algebraic"]] &
-                 !model_row[["linCmt"]]){
-                ana_sol = "no"
-              } else{
-                ana_sol = "yes"
-              }
-
+              ana_sol     = dplyr::if_else(!lib_models[["algebraic"]] &
+                                           !lib_models[["linCmt"]], "no", "yes"),
               # This flags any model dependencies
-              depends = model_row[["depends"]]
+              depends     = lib_models[["depends"]],
+              mod_id      = paste0("mod_", seq(from=mod_idx, length.out=nrow(lib_models))),
+              Name        = lib_models[["name"]],
+              Object      = lib_models[["name"]],
+              Type        = "rxode2",
+              Model       = vapply(lib_models[["full_filename"]],
+                                   function(fn){paste(readLines(fn, warn=FALSE), collapse="\n")},
+                                   FUN.VALUE = character(1),
+                                   USE.NAMES = FALSE),
+              Description = dplyr::coalesce(lib_models[["description"]], "")
+            )
 
-              # Appending to the summary table
-              model_summary = rbind(model_summary,
-              data.frame(
-                ana_sol     = ana_sol,
-                depends     = depends,
-                mod_id      = mod_id,
-                Name        = mod_name,
-                Object      = mod_name,
-                Type        = "rxode2",
-                Model       = paste(readLines(full_filename, warn=FALSE), collapse="\n"),
-                Description = mod_description
-              )
-              )
+            # Appending to the summary table
+            model_summary = rbind(model_summary, lib_summary)
 
-              # Appending to the selector elements
-              if(ana_sol == "no" & is.na(depends)){
-                select_group[[mod_src[["group"]]]][[mod_name]] = mod_id
-                select_plain[[mod_name]]                      = mod_id
-                select_subtext                                = c(select_subtext, mod_description)
-              }
+            # Appending to the selector elements
+            lib_select  = dplyr::filter(lib_summary,
+                                        .data[["ana_sol"]] == "no",
+                                        is.na(.data[["depends"]]))
+            lib_choices = as.list(stats::setNames(lib_select[["mod_id"]], lib_select[["Name"]]))
+            select_group[[mod_src[["group"]]]] = c(select_group[[mod_src[["group"]]]], lib_choices)
+            select_plain                       = c(select_plain,   lib_choices)
+            select_subtext                     = c(select_subtext, lib_select[["Description"]])
 
-              mod_idx  = mod_idx + 1
-            } else {
-              msgs = c(msgs, paste0("nlmixr2lib file not found: ", full_filename))
-            }
+            mod_idx = mod_idx + nrow(lib_models)
           }
         } else {
           # This can return the missing package message back to the user so

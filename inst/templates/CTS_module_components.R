@@ -161,18 +161,18 @@ ui <- dashboardPage(
 # Main app server
 server <- function(input, output, session) {
 
-  #CTS_test_mksession(session, full_session=TRUE)
-   CTS_test_mksession(session, full_session=FALSE)
+  #CTS_test_mksession(session, full=TRUE)
+   CTS_test_mksession(session, full=FALSE)
 
   # Empty reactive object to track and react to
   # changes in the module state outside of the module
   react_FM = reactiveValues()
 
   # Module server
-  MB_Server(id="MB", id_ASM = "ASM", react_state=react_FM)
+  MB_Server(id="MB", react_state=react_FM)
 
   # Module server
-  CTS_Server(id="CTS", id_ASM = "ASM", id_MB = "MB", react_state=react_FM)
+  CTS_Server(id="CTS", react_state=react_FM)
 
   # Current state outside of the module
   output$ui_state  =  renderText({

@@ -8914,7 +8914,7 @@ NCA_test_mksession = function(session=list(), full=FALSE){
   old_dir = getwd()
   setwd(pldir)
   on.exit(setwd(old_dir))
-  res = FM_app_preload(session=list(), sources="preload.yaml")
+  res = FM_app_preload(session=session, sources="preload.yaml")
   res = res[["all_sess_res"]][["NCA"]]
 
   setwd(old_dir)
